@@ -137,6 +137,67 @@ export function formatBsNumber(amount) {
   }).format(num);
 }
 
+export function parseVEInput(str) {
+  if (typeof str === 'number') return Number.isFinite(str) ? str : 0;
+  const s = String(str || '').trim();
+  if (!s) return 0;
+  // Si contiene coma, los puntos son separadores de miles y la coma es decimal
+  if (s.includes(',')) {
+    const cleaned = s.replace(/\./g, '').replace(',', '.').replace(/[^\d.]/g, '');
+    return Number(cleaned) || 0;
+  }
+  // Sin coma: si hay múltiples puntos o exactamente 3 dígitos tras el último punto, son miles
+  const parts = s.split('.');
+  if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3)) {
+    const cleaned = s.replace(/\./g, '').replace(/[^\d]/g, '');
+    return Number(cleaned) || 0;
+  }
+  const cleaned = s.replace(/[^\d.]/g, '');
+  return Number(cleaned) || 0;
+}
+
+export function formatVEInputLive(rawValue, prevValue = '') {
+  let val = String(rawValue || '');
+  if (!val) return '';
+
+  // Si el teclado numérico de iOS/Mac está en inglés y escribe "." al final como decimal,
+  // convertir ese punto recién escrito en coma ","
+  if (
+    !prevValue.includes(',') &&
+    val.length === prevValue.length + 1 &&
+    val.endsWith('.')
+  ) {
+    val = val.slice(0, -1) + ',';
+  }
+
+  // Limpiar caracteres no permitidos (solo dígitos y primera coma)
+  const hasComma = val.includes(',');
+  const [rawInt, ...rawDecParts] = val.split(',');
+  const digitsInt = rawInt.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+  const formattedInt = digitsInt.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+
+  if (hasComma) {
+    const decDigits = rawDecParts.join('').replace(/\D/g, '').slice(0, 2);
+    return `${formattedInt || '0'},${decDigits}`;
+  }
+
+  return formattedInt;
+}
+
+export function attachVEMoneyMask(inputEl, onValueChange) {
+  if (!inputEl) return;
+  let prev = inputEl.value || '';
+
+  inputEl.addEventListener('input', () => {
+    const formatted = formatVEInputLive(inputEl.value, prev);
+    inputEl.value = formatted;
+    prev = formatted;
+    if (typeof onValueChange === 'function') {
+      onValueChange(parseVEInput(formatted));
+    }
+  });
+}
+
 const MONTHS_ES = [
   'enero',
   'febrero',

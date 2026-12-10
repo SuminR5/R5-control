@@ -34,6 +34,7 @@ import {
   testAndConnectSupabase
 } from './db.js';
 import {
+  attachVEMoneyMask,
   buildGoogleSearchUrl,
   buildMercadoLibreUrl,
   computeProcessCalculations,
@@ -43,6 +44,7 @@ import {
   formatSpanishLongDate,
   generateGoogleDocForProcess,
   getDaysUntilDeadline,
+  parseVEInput,
   parseVenalumPDF
 } from './processes.js';
 import {
@@ -743,7 +745,7 @@ function openProcessFormModal(existingProc = null, prefill = null) {
 
       <div class="form-group">
         <label class="form-label">Tu Monto Ofertado — Base Imponible sin IVA (Bs.)</label>
-        <input type="number" step="0.01" min="0" class="input" id="pf-offer-base" placeholder="Ej: 9120870.00" value="${Number(src.offer_base_bs) > 0 ? src.offer_base_bs : ''}" />
+        <input type="text" inputmode="decimal" autocomplete="off" class="input" id="pf-offer-base" placeholder="Ej: 9.120.870,00" value="${Number(src.offer_base_bs) > 0 ? formatBsNumber(src.offer_base_bs) : ''}" />
       </div>
 
       <div class="calc-preview-box" id="pf-calc-preview"></div>
@@ -751,7 +753,7 @@ function openProcessFormModal(existingProc = null, prefill = null) {
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">Tasa BCV (Bs/USD)</label>
-          <input type="number" step="0.01" min="0" class="input" id="pf-bcv-rate" value="${defaultRate}" />
+          <input type="text" inputmode="decimal" autocomplete="off" class="input" id="pf-bcv-rate" value="${defaultRate > 0 ? formatBsNumber(defaultRate) : ''}" />
         </div>
         <div class="form-group">
           <label class="form-label">Fecha Tasa BCV</label>
@@ -766,7 +768,7 @@ function openProcessFormModal(existingProc = null, prefill = null) {
         </div>
         <div class="form-group">
           <label class="form-label">Presupuesto Base Pliego (Bs.)</label>
-          <input type="number" step="0.01" min="0" class="input" id="pf-base-budget" value="${Number(src.base_budget_bs) > 0 ? src.base_budget_bs : ''}" />
+          <input type="text" inputmode="decimal" autocomplete="off" class="input" id="pf-base-budget" placeholder="Ej: 3.639.085,36" value="${Number(src.base_budget_bs) > 0 ? formatBsNumber(src.base_budget_bs) : ''}" />
         </div>
       </div>
 
@@ -793,10 +795,12 @@ function openProcessFormModal(existingProc = null, prefill = null) {
   );
 
   const offerInput = document.getElementById('pf-offer-base');
+  const bcvRateInput = document.getElementById('pf-bcv-rate');
+  const baseBudgetInput = document.getElementById('pf-base-budget');
   const calcPreview = document.getElementById('pf-calc-preview');
 
-  function updateCalcPreview() {
-    const val = Number(offerInput.value) || 0;
+  function updateCalcPreview(numericVal) {
+    const val = typeof numericVal === 'number' ? numericVal : parseVEInput(offerInput.value);
     if (val <= 0) {
       calcPreview.innerHTML = `<div class="helper-text" style="margin:0;">Ingresa tu Base Imponible en Bs. para calcular automáticamente el 1,5% (Mantenimiento), 3% (Resp. Social) y los textos en letras.</div>`;
       return;
@@ -820,7 +824,9 @@ function openProcessFormModal(existingProc = null, prefill = null) {
     `;
   }
 
-  offerInput.addEventListener('input', updateCalcPreview);
+  attachVEMoneyMask(offerInput, updateCalcPreview);
+  attachVEMoneyMask(bcvRateInput);
+  attachVEMoneyMask(baseBudgetInput);
   updateCalcPreview();
 
   const itemsContainer = document.getElementById('pf-items-container');
@@ -869,10 +875,10 @@ function openProcessFormModal(existingProc = null, prefill = null) {
         status: document.getElementById('pf-status').value,
         deadline_date: document.getElementById('pf-deadline').value || null,
         presentation_date: document.getElementById('pf-pres-date').value || null,
-        bcv_rate: Number(document.getElementById('pf-bcv-rate').value) || 0,
+        bcv_rate: parseVEInput(document.getElementById('pf-bcv-rate').value),
         bcv_date: document.getElementById('pf-bcv-date').value || null,
-        base_budget_bs: Number(document.getElementById('pf-base-budget').value) || 0,
-        offer_base_bs: Number(document.getElementById('pf-offer-base').value) || 0,
+        base_budget_bs: parseVEInput(document.getElementById('pf-base-budget').value),
+        offer_base_bs: parseVEInput(document.getElementById('pf-offer-base').value),
         analyst_name: document.getElementById('pf-analyst').value,
         analyst_contact: src.analyst_contact || '',
         items,
