@@ -14,17 +14,24 @@
   <link rel="stylesheet" href="./css/styles.css" />
 </head>
 <body class="light-theme">
+  <!-- Native iOS Launch Splash Animation -->
+  <div class="splash-screen" id="splash-screen" aria-hidden="true">
+    <div class="splash-content">
+      <div class="splash-logo-wrap">
+        <img class="splash-logo" src="./assets/logo-transparent.png" alt="R5 Control" />
+        <div class="splash-shadow"></div>
+      </div>
+      <div class="splash-title">R5 Control</div>
+    </div>
+  </div>
+
   <!-- Auth Gate Screen -->
   <div class="auth-screen" id="auth-screen">
     <div class="auth-card">
-      <div class="auth-header">
-        <div class="brand-logo auth-logo">
-          <img src="./assets/icon-192.png" alt="R5 Control" />
-        </div>
-        <div>
-          <h1 class="auth-title">R5 Control</h1>
-          <div class="auth-subtitle">🔒 Acceso privado</div>
-        </div>
+      <div class="auth-header auth-header-centered">
+        <img class="auth-floating-logo" src="./assets/logo-transparent.png" alt="R5 Control" />
+        <h1 class="auth-title">R5 Control</h1>
+        <div class="auth-subtitle">🔒 Acceso privado</div>
       </div>
 
       <p class="helper-text" id="auth-loading-msg" style="margin:0; text-align:center;">
@@ -72,9 +79,7 @@
   <div class="app-shell" id="app-shell" style="display:none;">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-logo">
-          <img src="./assets/icon-192.png" alt="R5 Control" />
-        </div>
+        <img class="brand-box-icon" src="./assets/logo-128.png" alt="R5" />
         <div>
           <div class="brand-title">R5 Control</div>
           <div class="brand-subtitle" id="sync-status-label">

@@ -193,13 +193,36 @@ function applyTheme(theme) {
 
 applyTheme(localStorage.getItem(STORAGE_KEYS.THEME) || 'light');
 
-// Navigation
+// Navigation with iOS directional slide animation
+const TAB_ORDER = ['dashboard', 'orders', 'investments', 'settings'];
+
+function animateTabTransition(direction) {
+  mainView.classList.remove('tab-enter-right', 'tab-enter-left', 'tab-enter-fade');
+  // Force reflow so animation replays cleanly every tab switch
+  void mainView.offsetWidth;
+  if (direction > 0) {
+    mainView.classList.add('tab-enter-right');
+  } else if (direction < 0) {
+    mainView.classList.add('tab-enter-left');
+  } else {
+    mainView.classList.add('tab-enter-fade');
+  }
+}
+
 document.querySelectorAll('.nav-item').forEach((btn) => {
   btn.addEventListener('click', () => {
-    state.tab = btn.dataset.tab;
+    const nextTab = btn.dataset.tab;
+    if (nextTab === state.tab) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const prevIdx = TAB_ORDER.indexOf(state.tab);
+    const nextIdx = TAB_ORDER.indexOf(nextTab);
+    state.tab = nextTab;
     document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b === btn));
     render();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    animateTabTransition(nextIdx - prevIdx);
+    window.scrollTo({ top: 0, behavior: 'instant' });
   });
 });
 
@@ -1529,13 +1552,29 @@ function openInvestmentFormModal(existingInv = null, preselectedOrderId = null) 
 // =========================================================
 // BOOTSTRAP
 // =========================================================
+function dismissSplashScreen(bootStartMs) {
+  const splash = document.getElementById('splash-screen');
+  if (!splash) return;
+  const minShowMs = 760;
+  const elapsed = Date.now() - bootStartMs;
+  const delay = Math.max(0, minShowMs - elapsed);
+  setTimeout(() => {
+    splash.classList.add('splash-hide');
+    setTimeout(() => {
+      splash.style.display = 'none';
+    }, 400);
+  }, delay);
+}
+
 async function boot() {
+  const bootStart = Date.now();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
   const initRes = await initDatabase();
   if (initRes.needsAuth) {
     showAuthGate(initRes.error || '');
+    dismissSplashScreen(bootStart);
     return;
   }
   hideAuthGate();
@@ -1543,6 +1582,8 @@ async function boot() {
     showToast(`Aviso nube: ${initRes.error}`, true);
   }
   await refreshData();
+  animateTabTransition(0);
+  dismissSplashScreen(bootStart);
 }
 
 boot();

@@ -971,7 +971,7 @@ body.light-theme .btn-primary {
   color: #ffffff;
 }
 
-body.light-theme .pill-btn.active {
+body.light-theme .pill.active {
   background: #111827;
   color: #ffffff;
   border-color: #111827;
@@ -984,8 +984,9 @@ body.light-theme .nav-item.active {
 body.light-theme .input,
 body.light-theme .select,
 body.light-theme .textarea {
-  background: #f8fafc;
-  border-color: rgba(15, 23, 42, 0.14);
+  background: #f5f5f7;
+  border-color: rgba(60, 60, 67, 0.14);
+  border-radius: 12px;
 }
 
 body.light-theme .input:focus,
@@ -997,7 +998,297 @@ body.light-theme .textarea:focus {
 
 body.light-theme .card,
 body.light-theme .kpi-card,
-body.light-theme .order-card,
+body.light-theme .order-card {
+  border-color: rgba(60, 60, 67, 0.1);
+  border-radius: 18px;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.045), 0 0 0 0.5px rgba(15, 23, 42, 0.04);
+}
+
 body.light-theme .rate-pill {
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  background: #f5f5f7;
+  border-color: rgba(60, 60, 67, 0.1);
+  box-shadow: none;
+}
+
+body.light-theme .topbar {
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border-bottom: 0.5px solid rgba(60, 60, 67, 0.14);
+}
+
+body.light-theme .bottom-nav {
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border-top: 0.5px solid rgba(60, 60, 67, 0.14);
+}
+
+/* =========================================================
+   NATIVE iOS LAUNCH SPLASH, FLOATING LOGO & ANIMATIONS
+   ========================================================= */
+
+/* Prevent web-like selection on native UI chrome */
+.topbar,
+.bottom-nav,
+.btn,
+.pill,
+.kpi-card,
+.order-card,
+.rate-pill {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Borderless floating 3D R5 Box Logo */
+.brand-box-icon {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
+  filter: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.14));
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.brand:active .brand-box-icon {
+  transform: scale(0.92);
+}
+
+.auth-header-centered {
+  flex-direction: column;
+  text-align: center;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.auth-floating-logo {
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+  display: block;
+  margin-bottom: 4px;
+  filter: drop-shadow(0 14px 24px rgba(15, 23, 42, 0.16));
+  animation: floatBox 3.8s ease-in-out infinite;
+}
+
+@keyframes floatBox {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-5px); }
+}
+
+/* Native iOS Launch Splash Screen */
+.splash-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.38s cubic-bezier(0.32, 0.72, 0, 1),
+              transform 0.38s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.splash-screen.splash-hide {
+  opacity: 0;
+  transform: scale(1.05);
+  pointer-events: none;
+}
+
+.splash-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.splash-logo-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.splash-logo {
+  width: 116px;
+  height: 116px;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 16px 28px rgba(15, 23, 42, 0.16));
+  animation: splashBoxIn 0.75s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+.splash-shadow {
+  width: 68px;
+  height: 10px;
+  margin-top: 8px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(15, 23, 42, 0.16), transparent 72%);
+  animation: splashShadowIn 0.75s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+.splash-title {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+  color: var(--text);
+  opacity: 0;
+  transform: translateY(8px);
+  animation: splashTitleIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.18s forwards;
+}
+
+@keyframes splashBoxIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.68) translateY(18px) rotate(-6deg);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.04) translateY(-4px) rotate(1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0) rotate(0deg);
+  }
+}
+
+@keyframes splashShadowIn {
+  0% { opacity: 0; transform: scale(0.5); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes splashTitleIn {
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Native iOS Directional Tab Transitions */
+.main-content.tab-enter-right {
+  animation: tabEnterRight 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.main-content.tab-enter-left {
+  animation: tabEnterLeft 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.main-content.tab-enter-fade {
+  animation: tabEnterFade 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes tabEnterRight {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tabEnterLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tabEnterFade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Native iOS Tactile Press & Tab Icon Bounce */
+.btn,
+.pill,
+.rate-pill,
+.order-card,
+.kpi-card,
+.nav-item {
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1),
+              background-color 0.18s ease,
+              border-color 0.18s ease,
+              color 0.18s ease,
+              opacity 0.16s ease;
+}
+
+.btn:active,
+.pill:active,
+.rate-pill:active,
+.order-card:active {
+  transform: scale(0.965);
+}
+
+.nav-item:active {
+  transform: scale(0.9);
+}
+
+.nav-item.active svg {
+  animation: tabIconBounce 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes tabIconBounce {
+  0% { transform: scale(0.84); }
+  60% { transform: scale(1.14); }
+  100% { transform: scale(1); }
+}
+
+/* Native iOS Bottom Sheet Modal Grabber & Spring */
+.modal-backdrop.open {
+  animation: modalFadeIn 0.22s ease;
+}
+
+.modal-backdrop.open .modal-sheet {
+  position: relative;
+  border-radius: 24px 24px 0 0;
+  animation: iosSheetUp 0.32s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.modal-backdrop.open .modal-sheet::before {
+  content: '';
+  display: block;
+  width: 38px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(142, 142, 147, 0.38);
+  margin: 10px auto 2px;
+}
+
+@media (min-width: 600px) {
+  .modal-backdrop.open .modal-sheet {
+    border-radius: 22px;
+  }
+  .modal-backdrop.open .modal-sheet::before {
+    display: none;
+  }
+}
+
+@keyframes modalFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes iosSheetUp {
+  from {
+    opacity: 0.4;
+    transform: translate3d(0, 36px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
