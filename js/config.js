@@ -39,3 +39,10 @@ export const STORAGE_KEYS = {
 };
 
 export const DEFAULT_EXCHANGE_RATE = 60.00;
+
+// Opcional: si deseas que nuevos dispositivos ya traigan precargada la URL y Anon/Publishable Key
+// (con RLS estricto y registro desactivado, estas llaves NO dan acceso sin iniciar sesión).
+export const DEFAULT_CLOUD_CONFIG = {
+  url: '',
+  anonKey: ''
+};

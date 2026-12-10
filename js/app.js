@@ -11,7 +11,9 @@ import {
   deleteInvestment,
   deleteOrder,
   deletePayment,
+  enterLocalMode,
   getCloudConfig,
+  getCurrentUser,
   getStorageMode,
   hasLocalData,
   importBackupJSON,
@@ -21,6 +23,8 @@ import {
   saveExchangeRate,
   saveInvestment,
   saveOrder,
+  signInWithSupabase,
+  signOutSupabase,
   testAndConnectSupabase
 } from './db.js';
 import {
@@ -61,6 +65,91 @@ const modalTitle = document.getElementById('modal-title');
 const modalBody = document.getElementById('modal-body');
 const modalCloseBtn = document.getElementById('modal-close-btn');
 const toastEl = document.getElementById('toast');
+
+// Auth DOM references
+const authScreen = document.getElementById('auth-screen');
+const appShell = document.getElementById('app-shell');
+const authLoadingMsg = document.getElementById('auth-loading-msg');
+const authForm = document.getElementById('auth-form');
+const authEmail = document.getElementById('auth-email');
+const authPassword = document.getElementById('auth-password');
+const authServerDetails = document.getElementById('auth-server-details');
+const authSbUrl = document.getElementById('auth-sb-url');
+const authSbKey = document.getElementById('auth-sb-key');
+const authError = document.getElementById('auth-error');
+const authSubmitBtn = document.getElementById('auth-submit-btn');
+const authLocalBtn = document.getElementById('auth-local-btn');
+
+function showAuthError(message) {
+  if (!message) {
+    authError.style.display = 'none';
+    authError.textContent = '';
+    return;
+  }
+  authError.textContent = message;
+  authError.style.display = 'block';
+}
+
+function showAuthGate(initialError = '') {
+  // Limpiar datos en memoria y DOM mientras esté bloqueado
+  state.orders = [];
+  state.payments = [];
+  state.investments = [];
+  mainView.innerHTML = '';
+
+  const cfg = getCloudConfig();
+  authSbUrl.value = cfg.url || '';
+  authSbKey.value = cfg.anonKey || '';
+  authPassword.value = '';
+
+  // Abrir sección de servidor automáticamente si aún no está configurada
+  authServerDetails.open = !(cfg.url && cfg.anonKey);
+  // Solo permitir modo local si no hay nube configurada
+  authLocalBtn.style.display = cfg.url && cfg.anonKey ? 'none' : 'block';
+
+  authLoadingMsg.style.display = 'none';
+  authForm.style.display = 'flex';
+  showAuthError(initialError);
+
+  appShell.style.display = 'none';
+  authScreen.style.display = 'flex';
+}
+
+function hideAuthGate() {
+  authScreen.style.display = 'none';
+  appShell.style.display = 'flex';
+  showAuthError('');
+}
+
+authForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showAuthError('');
+  authSubmitBtn.disabled = true;
+  authSubmitBtn.textContent = 'Verificando...';
+
+  try {
+    await signInWithSupabase(
+      authEmail.value,
+      authPassword.value,
+      authSbUrl.value,
+      authSbKey.value
+    );
+    hideAuthGate();
+    await refreshData();
+    showToast('Sesión iniciada con éxito');
+  } catch (err) {
+    showAuthError(err.message || 'No se pudo iniciar sesión.');
+  } finally {
+    authSubmitBtn.disabled = false;
+    authSubmitBtn.textContent = 'Iniciar sesión';
+  }
+});
+
+authLocalBtn?.addEventListener('click', async () => {
+  enterLocalMode();
+  hideAuthGate();
+  await refreshData();
+});
 
 let toastTimer = null;
 
@@ -531,11 +620,29 @@ function renderInvestmentsTab() {
 function renderSettingsTab() {
   const cfg = getCloudConfig();
   const mode = getStorageMode();
+  const user = getCurrentUser();
   const isLight = document.body.classList.contains('light-theme');
   const localExists = hasLocalData();
 
   mainView.innerHTML = `
     <h2 style="margin:0; font-size:20px;">Ajustes y Nube</h2>
+
+    ${
+      user
+        ? `
+      <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div>
+            <strong>🔒 Sesión protegida</strong>
+            <div class="helper-text">${escapeHTML(user.email || 'Usuario autenticado')}</div>
+          </div>
+          <span class="badge emerald">Activa</span>
+        </div>
+        <button class="btn btn-danger btn-sm btn-full" id="sb-signout-btn">Cerrar sesión</button>
+      </div>
+    `
+        : ''
+    }
 
     <div class="card" style="display:flex; flex-direction:column; gap:12px;">
       <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -543,7 +650,7 @@ function renderSettingsTab() {
         <span class="badge ${mode === 'cloud' ? 'emerald' : 'amber'}">${mode === 'cloud' ? 'Conectado' : 'Modo Local'}</span>
       </div>
       <p class="helper-text" style="margin:0;">
-        Crea un proyecto gratis en <strong>supabase.com</strong>, ejecuta el archivo <code>supabase/schema.sql</code> en el SQL Editor y pega aquí tu URL y Anon Key para sincronizar entre tu teléfono y tu computadora.
+        Usa tu proyecto de <strong>supabase.com</strong> con autenticación y RLS activo (<code>supabase/secure_rls.sql</code>) para proteger tus datos en todos tus dispositivos.
       </p>
 
       <div class="form-group">
@@ -552,8 +659,8 @@ function renderSettingsTab() {
       </div>
 
       <div class="form-group">
-        <label class="form-label">Supabase Anon Key</label>
-        <input type="password" class="input" id="sb-key" placeholder="eyJhbGciOiJIUzI1NiIs..." value="${escapeHTML(cfg.anonKey)}" />
+        <label class="form-label">Supabase Anon / Publishable Key</label>
+        <input type="password" class="input" id="sb-key" placeholder="sb_publishable_... o eyJ..." value="${escapeHTML(cfg.anonKey)}" />
       </div>
 
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -567,7 +674,7 @@ function renderSettingsTab() {
         }
         ${
           mode === 'cloud'
-            ? `<button class="btn btn-danger btn-sm btn-full" id="sb-disconnect-btn">Desconectar y volver a modo local</button>`
+            ? `<button class="btn btn-danger btn-sm btn-full" id="sb-disconnect-btn">Desconectar dispositivo</button>`
             : ''
         }
       </div>
@@ -600,6 +707,13 @@ function renderSettingsTab() {
     </div>
   `;
 
+  document.getElementById('sb-signout-btn')?.addEventListener('click', async () => {
+    if (!confirm('¿Cerrar sesión en este dispositivo?')) return;
+    await signOutSupabase();
+    showAuthGate('');
+    showToast('Sesión cerrada');
+  });
+
   document.getElementById('sb-connect-btn')?.addEventListener('click', async () => {
     const url = document.getElementById('sb-url').value;
     const key = document.getElementById('sb-key').value;
@@ -607,7 +721,12 @@ function renderSettingsTab() {
     btn.disabled = true;
     btn.textContent = 'Conectando...';
     try {
-      await testAndConnectSupabase(url, key);
+      const res = await testAndConnectSupabase(url, key);
+      if (res?.needsAuth) {
+        showAuthGate('');
+        showToast('Inicia sesión con tu correo y contraseña');
+        return;
+      }
       showToast('¡Conectado a Supabase con éxito!');
       await refreshData();
     } catch (err) {
@@ -628,10 +747,11 @@ function renderSettingsTab() {
   });
 
   document.getElementById('sb-disconnect-btn')?.addEventListener('click', async () => {
-    if (!confirm('¿Desconectar Supabase en este dispositivo y volver al modo local?')) return;
+    if (!confirm('¿Cerrar sesión y desconectar Supabase en este dispositivo?')) return;
+    await signOutSupabase();
     clearCloudConfig();
-    showToast('Desconectado de Supabase');
-    await refreshData();
+    showAuthGate('');
+    showToast('Dispositivo desconectado');
   });
 
   document.getElementById('settings-save-rate-btn')?.addEventListener('click', async () => {
@@ -1411,6 +1531,11 @@ async function boot() {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
   const initRes = await initDatabase();
+  if (initRes.needsAuth) {
+    showAuthGate(initRes.error || '');
+    return;
+  }
+  hideAuthGate();
   if (initRes.error) {
     showToast(`Aviso nube: ${initRes.error}`, true);
   }

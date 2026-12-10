@@ -77,31 +77,51 @@ create index if not exists idx_orders_status on public.orders(status);
 create index if not exists idx_orders_date on public.orders(order_date desc);
 
 -- =============================================================
--- Políticas de acceso (Row Level Security)
--- NOTA: Para uso personal rápido con tu Anon Key privada.
--- Más adelante podemos activar autenticación con usuario/clave
--- si deseas compartir la app o añadir más seguridad.
+-- Políticas de acceso (Row Level Security — SOLO AUTENTICADOS)
+-- Solo usuarios autenticados en Supabase Auth pueden leer/escribir.
+-- Recuerda desactivar el registro público en:
+-- Authentication -> Sign In / Providers -> Allow new users to sign up: OFF
 -- =============================================================
 alter table public.app_settings enable row level security;
 alter table public.orders enable row level security;
 alter table public.payments enable row level security;
 alter table public.investments enable row level security;
 
+revoke all on table public.app_settings from anon;
+revoke all on table public.orders from anon;
+revoke all on table public.payments from anon;
+revoke all on table public.investments from anon;
+
+grant usage on schema public to authenticated;
+grant all on table public.app_settings to authenticated;
+grant all on table public.orders to authenticated;
+grant all on table public.payments to authenticated;
+grant all on table public.investments to authenticated;
+
 drop policy if exists "allow_all_app_settings" on public.app_settings;
-create policy "allow_all_app_settings" on public.app_settings for all using (true) with check (true);
+drop policy if exists "auth_only_app_settings" on public.app_settings;
+create policy "auth_only_app_settings" on public.app_settings
+  for all to authenticated
+  using (auth.role() = 'authenticated')
+  with check (auth.role() = 'authenticated');
 
 drop policy if exists "allow_all_orders" on public.orders;
-create policy "allow_all_orders" on public.orders for all using (true) with check (true);
+drop policy if exists "auth_only_orders" on public.orders;
+create policy "auth_only_orders" on public.orders
+  for all to authenticated
+  using (auth.role() = 'authenticated')
+  with check (auth.role() = 'authenticated');
 
 drop policy if exists "allow_all_payments" on public.payments;
-create policy "allow_all_payments" on public.payments for all using (true) with check (true);
+drop policy if exists "auth_only_payments" on public.payments;
+create policy "auth_only_payments" on public.payments
+  for all to authenticated
+  using (auth.role() = 'authenticated')
+  with check (auth.role() = 'authenticated');
 
 drop policy if exists "allow_all_investments" on public.investments;
-create policy "allow_all_investments" on public.investments for all using (true) with check (true);
-
--- Permisos explícitos para roles de la API de Supabase (anon y authenticated)
-grant usage on schema public to anon, authenticated;
-grant all on table public.app_settings to anon, authenticated;
-grant all on table public.orders to anon, authenticated;
-grant all on table public.payments to anon, authenticated;
-grant all on table public.investments to anon, authenticated;
+drop policy if exists "auth_only_investments" on public.investments;
+create policy "auth_only_investments" on public.investments
+  for all to authenticated
+  using (auth.role() = 'authenticated')
+  with check (auth.role() = 'authenticated');

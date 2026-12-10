@@ -14,7 +14,60 @@
   <link rel="stylesheet" href="./css/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- Auth Gate Screen -->
+  <div class="auth-screen" id="auth-screen">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="brand-logo auth-logo">R<span>5</span></div>
+        <div>
+          <h1 class="auth-title">R5 Control</h1>
+          <div class="auth-subtitle">🔒 Acceso privado</div>
+        </div>
+      </div>
+
+      <p class="helper-text" id="auth-loading-msg" style="margin:0; text-align:center;">
+        Verificando sesión...
+      </p>
+
+      <form id="auth-form" class="auth-form" style="display:none;">
+        <div class="form-group">
+          <label class="form-label" for="auth-email">Correo electrónico</label>
+          <input type="email" class="input" id="auth-email" autocomplete="email" placeholder="tu@correo.com" required />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="auth-password">Contraseña</label>
+          <input type="password" class="input" id="auth-password" autocomplete="current-password" placeholder="••••••••" required />
+        </div>
+
+        <details class="auth-server-details" id="auth-server-details">
+          <summary>⚙️ Servidor Supabase (URL y Key)</summary>
+          <div class="auth-server-fields">
+            <div class="form-group">
+              <label class="form-label" for="auth-sb-url">Supabase Project URL</label>
+              <input type="url" class="input" id="auth-sb-url" placeholder="https://tu-proyecto.supabase.co" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="auth-sb-key">Supabase Anon / Publishable Key</label>
+              <input type="password" class="input" id="auth-sb-key" placeholder="sb_publishable_... o eyJ..." />
+            </div>
+          </div>
+        </details>
+
+        <div class="auth-error" id="auth-error" style="display:none;"></div>
+
+        <button type="submit" class="btn btn-primary btn-full" id="auth-submit-btn">
+          Iniciar sesión
+        </button>
+
+        <button type="button" class="auth-local-link" id="auth-local-btn" style="display:none;">
+          Usar solo en modo local (sin nube)
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <div class="app-shell" id="app-shell" style="display:none;">
     <header class="topbar">
       <div class="brand">
         <div class="brand-logo">R<span>5</span></div>

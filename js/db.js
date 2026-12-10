@@ -1,21 +1,26 @@
-import { DEFAULT_EXCHANGE_RATE, STORAGE_KEYS } from './config.js';
+import { DEFAULT_CLOUD_CONFIG, DEFAULT_EXCHANGE_RATE, STORAGE_KEYS } from './config.js';
 import { generateId } from './utils.js';
 
 let supabaseClient = null;
-let currentMode = 'local'; // 'local' | 'cloud'
+let currentMode = 'local'; // 'local' | 'cloud' | 'locked'
+let currentUser = null;
 
 export function getCloudConfig() {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.CLOUD_CONFIG);
-    if (!raw) return { url: '', anonKey: '' };
-    const parsed = JSON.parse(raw);
-    return {
-      url: (parsed.url || '').trim(),
-      anonKey: (parsed.anonKey || '').trim()
-    };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const url = (parsed.url || '').trim();
+      const anonKey = (parsed.anonKey || '').trim();
+      if (url || anonKey) return { url, anonKey };
+    }
   } catch {
-    return { url: '', anonKey: '' };
+    // ignore parse error
   }
+  return {
+    url: (DEFAULT_CLOUD_CONFIG?.url || '').trim(),
+    anonKey: (DEFAULT_CLOUD_CONFIG?.anonKey || '').trim()
+  };
 }
 
 export function saveCloudConfig(url, anonKey) {
@@ -27,11 +32,22 @@ export function saveCloudConfig(url, anonKey) {
 export function clearCloudConfig() {
   localStorage.removeItem(STORAGE_KEYS.CLOUD_CONFIG);
   supabaseClient = null;
+  currentUser = null;
   currentMode = 'local';
 }
 
 export function getStorageMode() {
   return currentMode;
+}
+
+export function getCurrentUser() {
+  return currentUser;
+}
+
+export function enterLocalMode() {
+  supabaseClient = null;
+  currentUser = null;
+  currentMode = 'local';
 }
 
 function readLocalData() {
@@ -66,32 +82,118 @@ export function hasLocalData() {
   return d.orders.length > 0 || d.payments.length > 0 || d.investments.length > 0;
 }
 
+async function loadSupabaseCreateClient() {
+  const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
+  return createClient;
+}
+
 export async function initDatabase() {
   const cfg = getCloudConfig();
   if (cfg.url && cfg.anonKey) {
     try {
-      const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
+      const createClient = await loadSupabaseCreateClient();
       supabaseClient = createClient(cfg.url, cfg.anonKey);
-      // Quick connectivity check
-      const { error } = await supabaseClient.from('app_settings').select('id').limit(1);
-      if (error) {
-        console.warn('Supabase init warning:', error.message);
-        supabaseClient = null;
-        currentMode = 'local';
-        return { mode: 'local', error: error.message };
+
+      const {
+        data: { session },
+        error: sessionError
+      } = await supabaseClient.auth.getSession();
+
+      if (sessionError) {
+        console.warn('Supabase session check warning:', sessionError.message);
       }
-      currentMode = 'cloud';
-      return { mode: 'cloud', error: null };
+
+      if (session?.user) {
+        const { error } = await supabaseClient.from('app_settings').select('id').limit(1);
+        if (error) {
+          console.warn('Supabase table access warning:', error.message);
+          currentUser = null;
+          currentMode = 'locked';
+          return { mode: 'locked', needsAuth: true, user: null, error: error.message };
+        }
+        currentUser = session.user;
+        currentMode = 'cloud';
+        return { mode: 'cloud', needsAuth: false, user: session.user, error: null };
+      }
+
+      // Supabase configurado pero sin sesión activa -> exigir inicio de sesión
+      currentUser = null;
+      currentMode = 'locked';
+      return { mode: 'locked', needsAuth: true, user: null, error: null };
     } catch (err) {
-      console.warn('Supabase load failed, using local mode:', err);
+      console.warn('Supabase load failed:', err);
       supabaseClient = null;
-      currentMode = 'local';
-      return { mode: 'local', error: err.message || 'No se pudo conectar a Supabase' };
+      currentUser = null;
+      currentMode = 'locked';
+      return {
+        mode: 'locked',
+        needsAuth: true,
+        user: null,
+        error: err.message || 'No se pudo conectar a Supabase'
+      };
     }
   }
+
+  // Sin configuración de nube aún -> mostrar pantalla de acceso (con opción local)
   supabaseClient = null;
-  currentMode = 'local';
-  return { mode: 'local', error: null };
+  currentUser = null;
+  currentMode = 'locked';
+  return { mode: 'locked', needsAuth: true, user: null, error: null };
+}
+
+export async function signInWithSupabase(email, password, urlInput, keyInput) {
+  const saved = getCloudConfig();
+  const cleanUrl = (urlInput || saved.url || '').trim().replace(/\/$/, '');
+  const cleanKey = (keyInput || saved.anonKey || '').trim();
+  const cleanEmail = (email || '').trim();
+
+  if (!cleanUrl || !cleanKey) {
+    throw new Error('Ingresa la URL del proyecto y la Anon/Publishable Key de Supabase.');
+  }
+  if (!cleanEmail || !password) {
+    throw new Error('Ingresa tu correo y contraseña.');
+  }
+
+  const createClient = await loadSupabaseCreateClient();
+  const client = createClient(cleanUrl, cleanKey);
+
+  const { data, error } = await client.auth.signInWithPassword({
+    email: cleanEmail,
+    password
+  });
+
+  if (error) {
+    const msg = error.message || '';
+    if (msg.toLowerCase().includes('invalid login credentials')) {
+      throw new Error('Correo o contraseña incorrectos.');
+    }
+    if (msg.toLowerCase().includes('email not confirmed')) {
+      throw new Error('Tu usuario aún no está confirmado en Supabase (marca "Auto Confirm User").');
+    }
+    throw new Error(`Error al iniciar sesión: ${msg}`);
+  }
+
+  const { error: tableErr } = await client.from('orders').select('id').limit(1);
+  if (tableErr) {
+    await client.auth.signOut().catch(() => {});
+    throw new Error(
+      `Sesión válida, pero sin permiso en las tablas (${tableErr.message}). Ejecuta supabase/secure_rls.sql en Supabase.`
+    );
+  }
+
+  saveCloudConfig(cleanUrl, cleanKey);
+  supabaseClient = client;
+  currentUser = data.user;
+  currentMode = 'cloud';
+  return data.user;
+}
+
+export async function signOutSupabase() {
+  if (supabaseClient) {
+    await supabaseClient.auth.signOut().catch(() => {});
+  }
+  currentUser = null;
+  currentMode = 'locked';
 }
 
 export async function testAndConnectSupabase(url, anonKey) {
@@ -101,20 +203,31 @@ export async function testAndConnectSupabase(url, anonKey) {
     throw new Error('Debes ingresar tanto la URL del proyecto como la Anon Key.');
   }
 
-  const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
+  const createClient = await loadSupabaseCreateClient();
   const testClient = createClient(cleanUrl, cleanKey);
+  saveCloudConfig(cleanUrl, cleanKey);
+  supabaseClient = testClient;
+
+  const {
+    data: { session }
+  } = await testClient.auth.getSession();
+
+  if (!session?.user) {
+    currentUser = null;
+    currentMode = 'locked';
+    return { needsAuth: true };
+  }
 
   const { error } = await testClient.from('orders').select('id').limit(1);
   if (error) {
     throw new Error(
-      `No se pudo conectar con las tablas de Supabase: ${error.message}. Verifica que ejecutaste el script supabase/schema.sql.`
+      `No se pudo conectar con las tablas de Supabase: ${error.message}. Verifica que ejecutaste supabase/secure_rls.sql.`
     );
   }
 
-  saveCloudConfig(cleanUrl, cleanKey);
-  supabaseClient = testClient;
+  currentUser = session.user;
   currentMode = 'cloud';
-  return true;
+  return { needsAuth: false };
 }
 
 export async function loadAllData() {
