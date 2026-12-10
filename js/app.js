@@ -975,7 +975,22 @@ function openProcessDetailModal(processId) {
       <div style="display:flex; flex-direction:column; gap:8px;">
         ${
           proc.google_doc_url
-            ? `<a href="${escapeHTML(proc.google_doc_url)}" target="_blank" rel="noopener" class="btn btn-indigo btn-full" style="text-decoration:none;">📂 Abrir Cartas en Google Docs</a>`
+            ? (() => {
+                const docIdMatch = String(proc.google_doc_url).match(/\/document\/d\/([a-zA-Z0-9_-]+)/);
+                const pdfExportUrl = docIdMatch
+                  ? `https://docs.google.com/document/d/${docIdMatch[1]}/export?format=pdf`
+                  : '';
+                return `
+                  <div style="display:flex; gap:8px;">
+                    <a href="${escapeHTML(proc.google_doc_url)}" target="_blank" rel="noopener" class="btn btn-indigo" style="flex:1; text-decoration:none;">📂 Editar en Docs</a>
+                    ${
+                      pdfExportUrl
+                        ? `<a href="${escapeHTML(pdfExportUrl)}" target="_blank" rel="noopener" class="btn btn-secondary" style="flex:1; text-decoration:none;">⬇️ Exportar PDF</a>`
+                        : ''
+                    }
+                  </div>
+                `;
+              })()
             : ''
         }
         <button class="btn btn-primary btn-full" id="pd-generate-doc-btn">
