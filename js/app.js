@@ -515,13 +515,19 @@ function renderProcessesTab() {
     (a.deadline_date || '9999-12-31').localeCompare(b.deadline_date || '9999-12-31')
   );
 
+  const allProcesses = state.processes || [];
+  const pendingCount = allProcesses.filter(
+    (p) => p.status === 'por_cotizar' || p.status === 'cotizado'
+  ).length;
+  const toQuoteCount = allProcesses.filter((p) => p.status === 'por_cotizar').length;
+
   const filterPills = [
-    { value: 'pendientes', label: 'Pendientes' },
-    { value: 'entregado', label: 'Entregado' },
-    { value: 'ganado', label: 'Ganados' },
-    { value: 'por_cotizar', label: 'Por cotizar' },
-    { value: 'cotizado', label: 'Cotizado' },
-    { value: 'todos', label: 'Todos' }
+    { value: 'pendientes', label: 'Pendientes', badge: pendingCount },
+    { value: 'entregado', label: 'Entregado', badge: 0 },
+    { value: 'ganado', label: 'Ganados', badge: 0 },
+    { value: 'por_cotizar', label: 'Por cotizar', badge: toQuoteCount },
+    { value: 'cotizado', label: 'Cotizado', badge: 0 },
+    { value: 'todos', label: 'Todos', badge: 0 }
   ];
 
   const listHtml = sorted.length
@@ -573,7 +579,7 @@ function renderProcessesTab() {
 
   mainView.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
-      <h2 style="margin:0; font-size:20px;">Procesos (${sorted.length})</h2>
+      <h2 style="margin:0; font-size:20px;">Procesos</h2>
       <button class="btn btn-primary btn-sm" id="new-process-manual-btn">+ Manual</button>
     </div>
 
@@ -599,6 +605,7 @@ function renderProcessesTab() {
           (f) => `
           <button class="pill ${state.processFilter === f.value ? 'active' : ''}" data-proc-filter="${f.value}">
             ${f.label}
+            ${f.badge > 0 ? `<span class="pill-notif-badge">${f.badge}</span>` : ''}
           </button>
         `
         )
