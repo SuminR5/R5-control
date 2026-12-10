@@ -3,22 +3,24 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b1120" />
+  <meta name="theme-color" content="#ffffff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="R5 Control" />
   <title>R5 Control — Pedidos, Cobros e Inversiones</title>
   <link rel="manifest" href="./manifest.json" />
-  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="icon" type="image/png" href="./assets/icon-192.png" />
+  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" />
   <link rel="stylesheet" href="./css/styles.css" />
 </head>
-<body>
+<body class="light-theme">
   <!-- Auth Gate Screen -->
   <div class="auth-screen" id="auth-screen">
     <div class="auth-card">
       <div class="auth-header">
-        <div class="brand-logo auth-logo">R<span>5</span></div>
+        <div class="brand-logo auth-logo">
+          <img src="./assets/icon-192.png" alt="R5 Control" />
+        </div>
         <div>
           <h1 class="auth-title">R5 Control</h1>
           <div class="auth-subtitle">🔒 Acceso privado</div>
@@ -70,7 +72,9 @@
   <div class="app-shell" id="app-shell" style="display:none;">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-logo">R<span>5</span></div>
+        <div class="brand-logo">
+          <img src="./assets/icon-192.png" alt="R5 Control" />
+        </div>
         <div>
           <div class="brand-title">R5 Control</div>
           <div class="brand-subtitle" id="sync-status-label">

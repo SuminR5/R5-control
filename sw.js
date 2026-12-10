@@ -1,9 +1,11 @@
-const CACHE_NAME = 'r5-control-v2';
+const CACHE_NAME = 'r5-control-v3';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './icon.svg',
+  './assets/icon-192.png',
+  './assets/icon-512.png',
+  './assets/apple-touch-icon.png',
   './css/styles.css',
   './js/config.js',
   './js/utils.js',

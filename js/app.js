@@ -182,13 +182,16 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && modalBackdrop.classList.contains('open')) closeModal();
 });
 
-// Theme init
+// Theme init (fondo blanco por defecto)
 function applyTheme(theme) {
-  document.body.classList.toggle('light-theme', theme === 'light');
+  const isLight = theme === 'light';
+  document.body.classList.toggle('light-theme', isLight);
   localStorage.setItem(STORAGE_KEYS.THEME, theme);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute('content', isLight ? '#ffffff' : '#0b1120');
 }
 
-applyTheme(localStorage.getItem(STORAGE_KEYS.THEME) || 'dark');
+applyTheme(localStorage.getItem(STORAGE_KEYS.THEME) || 'light');
 
 // Navigation
 document.querySelectorAll('.nav-item').forEach((btn) => {

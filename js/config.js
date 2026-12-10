@@ -35,7 +35,7 @@ export const PURCHASE_METHODS = [
 export const STORAGE_KEYS = {
   LOCAL_DATA: 'r5_local_data_v1',
   CLOUD_CONFIG: 'r5_supabase_config_v1',
-  THEME: 'r5_theme_v1'
+  THEME: 'r5_theme_v2'
 };
 
 export const DEFAULT_EXCHANGE_RATE = 60.00;
