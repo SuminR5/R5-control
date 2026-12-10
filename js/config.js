@@ -32,9 +32,26 @@ export const PURCHASE_METHODS = [
   'Otro'
 ];
 
+export const PROCESS_TYPES = [
+  'Contratación Directa',
+  'Concurso Cerrado',
+  'Concurso Abierto',
+  'Consulta de Precio'
+];
+
+export const PROCESS_STATUSES = [
+  { value: 'por_cotizar', label: 'Por cotizar', color: 'amber' },
+  { value: 'cotizado', label: 'Cotizado', color: 'blue' },
+  { value: 'entregado', label: 'Entregado', color: 'indigo' },
+  { value: 'ganado', label: 'Ganado', color: 'emerald' },
+  { value: 'perdido', label: 'No adjudicado', color: 'rose' },
+  { value: 'descartado', label: 'Descartado', color: 'slate' }
+];
+
 export const STORAGE_KEYS = {
   LOCAL_DATA: 'r5_local_data_v1',
   CLOUD_CONFIG: 'r5_supabase_config_v1',
+  DOCS_CONFIG: 'r5_google_docs_config_v1',
   THEME: 'r5_theme_v2'
 };
 

@@ -2,6 +2,8 @@ import {
   DEFAULT_EXCHANGE_RATE,
   ORDER_STATUSES,
   PAYMENT_METHODS,
+  PROCESS_STATUSES,
+  PROCESS_TYPES,
   PURCHASE_METHODS,
   STORAGE_KEYS
 } from './config.js';
@@ -11,22 +13,38 @@ import {
   deleteInvestment,
   deleteOrder,
   deletePayment,
+  deleteProcess,
   enterLocalMode,
   getCloudConfig,
   getCurrentUser,
+  getDocsConfig,
   getStorageMode,
   hasLocalData,
   importBackupJSON,
   initDatabase,
   loadAllData,
   migrateLocalToCloud,
+  saveDocsConfig,
   saveExchangeRate,
   saveInvestment,
   saveOrder,
+  saveProcess,
   signInWithSupabase,
   signOutSupabase,
   testAndConnectSupabase
 } from './db.js';
+import {
+  buildGoogleSearchUrl,
+  buildMercadoLibreUrl,
+  computeProcessCalculations,
+  downloadProcessICS,
+  formatBsNumber,
+  formatDDMMYYYY,
+  formatSpanishLongDate,
+  generateGoogleDocForProcess,
+  getDaysUntilDeadline,
+  parseVenalumPDF
+} from './processes.js';
 import {
   computeDashboardStats,
   computeOrderStats,
@@ -48,8 +66,11 @@ const state = {
   orders: [],
   payments: [],
   investments: [],
+  processes: [],
   orderFilter: 'todos',
   orderSearch: '',
+  processFilter: 'activos',
+  processSearch: '',
   investmentSearch: '',
   activeOrderId: null,
   loading: true
@@ -194,7 +215,7 @@ function applyTheme(theme) {
 applyTheme(localStorage.getItem(STORAGE_KEYS.THEME) || 'light');
 
 // Navigation with iOS directional slide animation
-const TAB_ORDER = ['dashboard', 'orders', 'investments', 'settings'];
+const TAB_ORDER = ['dashboard', 'processes', 'orders', 'investments', 'settings'];
 
 function animateTabTransition(direction) {
   mainView.classList.remove('tab-enter-right', 'tab-enter-left', 'tab-enter-fade');
@@ -245,6 +266,7 @@ async function refreshData() {
     state.orders = data.orders || [];
     state.payments = data.payments || [];
     state.investments = data.investments || [];
+    state.processes = data.processes || [];
     state.loading = false;
     updateHeader();
     render();
@@ -268,6 +290,7 @@ function render() {
   }
 
   if (state.tab === 'dashboard') renderDashboard();
+  else if (state.tab === 'processes') renderProcessesTab();
   else if (state.tab === 'orders') renderOrdersTab();
   else if (state.tab === 'investments') renderInvestmentsTab();
   else if (state.tab === 'settings') renderSettingsTab();
@@ -331,8 +354,59 @@ function renderDashboard() {
       </div>
     `;
 
+  const activeProcesses = (state.processes || [])
+    .filter((p) => p.status === 'por_cotizar' || p.status === 'cotizado')
+    .sort((a, b) => (a.deadline_date || '9999-12-31').localeCompare(b.deadline_date || '9999-12-31'))
+    .slice(0, 4);
+
+  const upcomingProcessesHtml =
+    activeProcesses.length > 0
+      ? `
+      <section>
+        <div class="section-header">
+          <h3 class="section-title">📅 Próximos vencimientos (${activeProcesses.length})</h3>
+          <button class="link-btn" id="see-all-processes-btn">Ver procesos →</button>
+        </div>
+        <div class="card" style="padding:12px;">
+          <div class="deadline-strip">
+            ${activeProcesses
+              .map((p) => {
+                const dl = getDaysUntilDeadline(p.deadline_date);
+                const dParts = p.deadline_date ? p.deadline_date.split('T')[0].split('-') : null;
+                const dayNum = dParts ? dParts[2] : '--';
+                const monthShort = dParts
+                  ? ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'][
+                      Number(dParts[1]) - 1
+                    ] || ''
+                  : '';
+                return `
+                  <div class="deadline-row" data-dash-proc-id="${p.id}">
+                    <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                      <div class="deadline-date-pill">
+                        <strong>${dayNum}</strong>
+                        <span>${monthShort}</span>
+                      </div>
+                      <div style="min-width:0;">
+                        <div style="font-weight:700; font-size:13.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                          ${escapeHTML(p.process_number)} · ${escapeHTML(p.title)}
+                        </div>
+                        <div class="helper-text" style="margin:0;">${escapeHTML(p.process_type)}</div>
+                      </div>
+                    </div>
+                    <span class="badge ${dl.color}" style="flex-shrink:0;">${dl.label}</span>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+      </section>
+    `
+      : '';
+
   mainView.innerHTML = `
     ${cloudBanner}
+    ${upcomingProcessesHtml}
 
     <div class="kpi-grid">
       <div class="kpi-card amber">
@@ -390,16 +464,607 @@ function renderDashboard() {
   document.getElementById('empty-new-order-btn')?.addEventListener('click', () => openOrderFormModal());
   document.getElementById('quick-new-investment')?.addEventListener('click', () => openInvestmentFormModal());
   document.getElementById('see-all-orders-btn')?.addEventListener('click', () => switchTab('orders'));
+  document.getElementById('see-all-processes-btn')?.addEventListener('click', () => switchTab('processes'));
+  document.querySelectorAll('[data-dash-proc-id]').forEach((row) => {
+    row.addEventListener('click', () => openProcessDetailModal(row.dataset.dashProcId));
+  });
 
   attachOrderCardListeners();
 }
 
 function switchTab(tabName) {
+  const prevIdx = TAB_ORDER.indexOf(state.tab);
+  const nextIdx = TAB_ORDER.indexOf(tabName);
   state.tab = tabName;
   document.querySelectorAll('.nav-item').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === tabName);
   });
   render();
+  if (prevIdx !== nextIdx) animateTabTransition(nextIdx - prevIdx);
+  window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+// =========================================================
+// TAB: PROCESOS / LICITACIONES (PDF, CALENDARIO Y GOOGLE DOCS)
+// =========================================================
+function getProcessStatusInfo(statusVal) {
+  return PROCESS_STATUSES.find((s) => s.value === statusVal) || PROCESS_STATUSES[0];
+}
+
+function renderProcessesTab() {
+  const q = state.processSearch.trim().toLowerCase();
+  const filtered = (state.processes || []).filter((p) => {
+    const matchFilter =
+      state.processFilter === 'todos'
+        ? true
+        : state.processFilter === 'activos'
+        ? p.status === 'por_cotizar' || p.status === 'cotizado' || p.status === 'entregado'
+        : p.status === state.processFilter;
+    const matchQuery =
+      !q ||
+      (p.process_number || '').toLowerCase().includes(q) ||
+      (p.petition_number || '').toLowerCase().includes(q) ||
+      (p.title || '').toLowerCase().includes(q) ||
+      (p.analyst_name || '').toLowerCase().includes(q);
+    return matchFilter && matchQuery;
+  });
+
+  const sorted = [...filtered].sort((a, b) =>
+    (a.deadline_date || '9999-12-31').localeCompare(b.deadline_date || '9999-12-31')
+  );
+
+  const filterPills = [
+    { value: 'activos', label: 'Activos' },
+    { value: 'por_cotizar', label: 'Por cotizar' },
+    { value: 'cotizado', label: 'Cotizado' },
+    { value: 'entregado', label: 'Entregado' },
+    { value: 'ganado', label: 'Ganados' },
+    { value: 'todos', label: 'Todos' }
+  ];
+
+  const listHtml = sorted.length
+    ? sorted
+        .map((p) => {
+          const stInfo = getProcessStatusInfo(p.status);
+          const dl = getDaysUntilDeadline(p.deadline_date);
+          const itemCount = Array.isArray(p.items) ? p.items.length : 0;
+          const offerText =
+            Number(p.offer_base_bs) > 0
+              ? `Oferta: Bs. ${formatBsNumber(p.offer_base_bs)}`
+              : Number(p.base_budget_bs) > 0
+              ? `Base pliego: Bs. ${formatBsNumber(p.base_budget_bs)}`
+              : 'Sin monto aún';
+
+          return `
+            <div class="order-card" data-proc-id="${p.id}">
+              <div class="order-card-top">
+                <div style="min-width:0;">
+                  <div class="order-client">${escapeHTML(p.process_number || 'SIN N.º')}</div>
+                  <div class="order-desc">${escapeHTML(p.title)}</div>
+                </div>
+                <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px; flex-shrink:0;">
+                  <span class="badge ${stInfo.color}">${stInfo.label}</span>
+                  ${p.status === 'por_cotizar' || p.status === 'cotizado' ? `<span class="badge ${dl.color}">${dl.label}</span>` : ''}
+                </div>
+              </div>
+              <div class="order-meta">
+                <span>${escapeHTML(p.process_type)}</span>
+                ${p.deadline_date ? `<span>📅 Cierre: ${formatDateShort(p.deadline_date)}</span>` : ''}
+                ${itemCount > 0 ? `<span>📦 ${itemCount} ítem${itemCount === 1 ? '' : 's'}</span>` : ''}
+                ${p.google_doc_url ? `<span>📄 Doc listo</span>` : ''}
+              </div>
+              <div class="order-money-row" style="margin-top:6px;">
+                <span class="helper-text" style="margin:0;">${escapeHTML(p.entity || 'C.V.G VENALUM, C.A.')}</span>
+                <span class="money-total" style="font-size:13.5px;">${offerText}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join('')
+    : `
+      <div class="empty-state">
+        <div class="empty-state-icon">📑</div>
+        <h3>Sin procesos registrados</h3>
+        <p>Sube el PDF de un pliego de Venalum y la app extraerá automáticamente las fechas, proceso y productos sin ocupar espacio en tu base de datos.</p>
+      </div>
+    `;
+
+  mainView.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+      <h2 style="margin:0; font-size:20px;">Procesos (${sorted.length})</h2>
+      <button class="btn btn-primary btn-sm" id="new-process-manual-btn">+ Manual</button>
+    </div>
+
+    <button class="pdf-drop-btn" id="upload-pliego-btn">
+      <div class="pdf-drop-icon">📄</div>
+      <div style="min-width:0;">
+        <strong style="display:block; font-size:14.5px;">Subir Pliego PDF (Venalum)</strong>
+        <span class="helper-text" style="margin:0;">Extrae fecha, N.º proceso y productos en tu dispositivo sin guardar el PDF.</span>
+      </div>
+    </button>
+    <input type="file" id="pliego-pdf-input" accept="application/pdf" style="display:none;" />
+
+    <div class="search-box">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+      </svg>
+      <input type="search" id="process-search-input" placeholder="Buscar proceso, petición, producto o analista..." value="${escapeHTML(state.processSearch)}" />
+    </div>
+
+    <div class="filter-pills">
+      ${filterPills
+        .map(
+          (f) => `
+          <button class="pill ${state.processFilter === f.value ? 'active' : ''}" data-proc-filter="${f.value}">
+            ${f.label}
+          </button>
+        `
+        )
+        .join('')}
+    </div>
+
+    <div class="list-stack">
+      ${listHtml}
+    </div>
+  `;
+
+  const pdfInput = document.getElementById('pliego-pdf-input');
+  document.getElementById('upload-pliego-btn')?.addEventListener('click', () => pdfInput?.click());
+  pdfInput?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const btn = document.getElementById('upload-pliego-btn');
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<div class="pdf-drop-icon">⏳</div><div><strong>Leyendo PDF localmente...</strong><div class="helper-text" style="margin:0;">Extrayendo datos del pliego (sin subir el archivo).</div></div>`;
+    try {
+      const parsed = await parseVenalumPDF(file);
+      showToast('Pliego leído correctamente — revisa y guarda');
+      openProcessFormModal(null, parsed);
+    } catch (err) {
+      showToast(`No se pudo leer el PDF: ${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+      pdfInput.value = '';
+    }
+  });
+
+  document.getElementById('new-process-manual-btn')?.addEventListener('click', () => openProcessFormModal());
+
+  document.getElementById('process-search-input')?.addEventListener('input', (e) => {
+    state.processSearch = e.target.value;
+    renderProcessesTab();
+    const input = document.getElementById('process-search-input');
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  });
+
+  document.querySelectorAll('[data-proc-filter]').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      state.processFilter = pill.dataset.procFilter;
+      renderProcessesTab();
+    });
+  });
+
+  document.querySelectorAll('.order-card[data-proc-id]').forEach((card) => {
+    card.addEventListener('click', () => openProcessDetailModal(card.dataset.procId));
+  });
+}
+
+function openProcessFormModal(existingProc = null, prefill = null) {
+  const isEdit = Boolean(existingProc?.id);
+  const src = existingProc || prefill || {};
+  const items = Array.isArray(src.items) ? [...src.items] : [];
+  const defaultRate = Number(src.bcv_rate) || state.exchangeRate;
+
+  const renderItemsInputs = () => {
+    if (!items.length) {
+      return `<div class="helper-text" style="text-align:center; padding:8px;">Sin productos agregados aún.</div>`;
+    }
+    return items
+      .map(
+        (it, idx) => `
+        <div class="proc-item-card" data-item-idx="${idx}">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <strong style="font-size:13px;">${escapeHTML(it.description || 'Producto')}</strong>
+            <button type="button" class="btn btn-danger btn-sm" data-remove-item="${idx}" style="padding:4px 8px;">✕</button>
+          </div>
+          <div class="helper-text" style="margin:0;">
+            Cant: <strong>${it.qty || 1} ${escapeHTML(it.unit || 'c/u')}</strong>
+            ${it.material ? ` · Mat: ${escapeHTML(it.material)}` : ''}
+          </div>
+          ${it.detail ? `<div class="helper-text" style="margin:0;">${escapeHTML(it.detail)}</div>` : ''}
+        </div>
+      `
+      )
+      .join('');
+  };
+
+  openModal(
+    isEdit ? 'Editar Proceso' : prefill ? 'Nuevo Proceso (desde PDF)' : 'Nuevo Proceso',
+    `
+    <form class="form-stack" id="process-form">
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">N.º de Proceso *</label>
+          <input type="text" class="input" id="pf-number" required placeholder="Ej: CDV1526061" value="${escapeHTML(src.process_number || '')}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">N.º Petición de Oferta</label>
+          <input type="text" class="input" id="pf-petition" placeholder="Ej: 6201474970" value="${escapeHTML(src.petition_number || '')}" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Nombre / Referencia del Proceso *</label>
+        <input type="text" class="input" id="pf-title" required placeholder="Ej: ADQUISICIÓN DE CALIBRADOR" value="${escapeHTML(src.title || '')}" />
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Tipo de Licitación</label>
+          <select class="select" id="pf-type">
+            ${PROCESS_TYPES.map(
+              (t) => `<option value="${escapeHTML(t)}" ${src.process_type === t ? 'selected' : ''}>${escapeHTML(t)}</option>`
+            ).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Estado</label>
+          <select class="select" id="pf-status">
+            ${PROCESS_STATUSES.map(
+              (s) => `<option value="${s.value}" ${(src.status || 'por_cotizar') === s.value ? 'selected' : ''}>${s.label}</option>`
+            ).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Fecha límite (Cierre)</label>
+          <input type="date" class="input" id="pf-deadline" value="${src.deadline_date ? String(src.deadline_date).split('T')[0] : ''}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Fecha de presentación</label>
+          <input type="date" class="input" id="pf-pres-date" value="${src.presentation_date ? String(src.presentation_date).split('T')[0] : src.deadline_date ? String(src.deadline_date).split('T')[0] : todayISO()}" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Ente / Cliente</label>
+        <input type="text" class="input" id="pf-entity" value="${escapeHTML(src.entity || 'C.V.G VENALUM, C.A.')}" />
+      </div>
+
+      <div class="divider"></div>
+      <strong style="font-size:13.5px;">💰 Datos para las Cartas (Base Imponible y BCV)</strong>
+
+      <div class="form-group">
+        <label class="form-label">Tu Monto Ofertado — Base Imponible sin IVA (Bs.)</label>
+        <input type="number" step="0.01" min="0" class="input" id="pf-offer-base" placeholder="Ej: 9120870.00" value="${Number(src.offer_base_bs) > 0 ? src.offer_base_bs : ''}" />
+      </div>
+
+      <div class="calc-preview-box" id="pf-calc-preview"></div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Tasa BCV (Bs/USD)</label>
+          <input type="number" step="0.01" min="0" class="input" id="pf-bcv-rate" value="${defaultRate}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Fecha Tasa BCV</label>
+          <input type="date" class="input" id="pf-bcv-date" value="${src.bcv_date ? String(src.bcv_date).split('T')[0] : todayISO()}" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Analista de Compras</label>
+          <input type="text" class="input" id="pf-analyst" placeholder="Ej: TAMARA GARCIA" value="${escapeHTML(src.analyst_name || '')}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Presupuesto Base Pliego (Bs.)</label>
+          <input type="number" step="0.01" min="0" class="input" id="pf-base-budget" value="${Number(src.base_budget_bs) > 0 ? src.base_budget_bs : ''}" />
+        </div>
+      </div>
+
+      <div class="divider"></div>
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong style="font-size:13.5px;">📦 Productos del Pliego (${items.length})</strong>
+        <button type="button" class="btn btn-secondary btn-sm" id="pf-add-item-btn">+ Ítem</button>
+      </div>
+      <div id="pf-items-container" style="display:flex; flex-direction:column; gap:8px;">
+        ${renderItemsInputs()}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Notas</label>
+        <textarea class="textarea" id="pf-notes" placeholder="Observaciones, proveedores consultados, etc.">${escapeHTML(src.notes || '')}</textarea>
+      </div>
+
+      <div style="display:flex; gap:8px;">
+        <button type="submit" class="btn btn-primary btn-full">${isEdit ? 'Guardar cambios' : 'Guardar proceso'}</button>
+        ${isEdit ? `<button type="button" class="btn btn-danger" id="pf-delete-btn">Eliminar</button>` : ''}
+      </div>
+    </form>
+  `
+  );
+
+  const offerInput = document.getElementById('pf-offer-base');
+  const calcPreview = document.getElementById('pf-calc-preview');
+
+  function updateCalcPreview() {
+    const val = Number(offerInput.value) || 0;
+    if (val <= 0) {
+      calcPreview.innerHTML = `<div class="helper-text" style="margin:0;">Ingresa tu Base Imponible en Bs. para calcular automáticamente el 1,5% (Mantenimiento), 3% (Resp. Social) y los textos en letras.</div>`;
+      return;
+    }
+    const c = computeProcessCalculations(val);
+    calcPreview.innerHTML = `
+      <div>
+        <div class="calc-row"><strong>Carta 1 — Base Imponible</strong><strong>Bs. ${c.baseFormatted}</strong></div>
+        <div class="calc-words">${c.baseWords}</div>
+      </div>
+      <div>
+        <div class="calc-row"><strong>Carta 2 — Mantenimiento (1,5%)</strong><strong class="text-amber">Bs. ${c.maintenance15Formatted}</strong></div>
+        <div class="calc-words">${c.maintenance15Words}</div>
+      </div>
+      <div>
+        <div class="calc-row"><strong>Carta 3 — Resp. Social (3%)</strong><strong class="text-emerald">Bs. ${c.crs3Formatted}</strong></div>
+        <div class="calc-words">${c.crs3Words}</div>
+      </div>
+      <div class="divider"></div>
+      <div class="calc-row"><span class="text-muted">IVA 16%: Bs. ${c.iva16Formatted}</span><strong>Total c/IVA: Bs. ${c.totalWithIvaFormatted}</strong></div>
+    `;
+  }
+
+  offerInput.addEventListener('input', updateCalcPreview);
+  updateCalcPreview();
+
+  const itemsContainer = document.getElementById('pf-items-container');
+  function rebindItems() {
+    itemsContainer.innerHTML = renderItemsInputs();
+    itemsContainer.querySelectorAll('[data-remove-item]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        items.splice(Number(btn.dataset.removeItem), 1);
+        rebindItems();
+      });
+    });
+  }
+  rebindItems();
+
+  document.getElementById('pf-add-item-btn')?.addEventListener('click', () => {
+    const desc = prompt('Descripción del producto:');
+    if (!desc || !desc.trim()) return;
+    const qty = Number(prompt('Cantidad:', '1')) || 1;
+    const unit = prompt('Unidad (ej: c/u, pza, caja):', 'c/u') || 'c/u';
+    items.push({ pos: '', material: '', description: desc.trim(), qty, unit: unit.trim(), detail: '' });
+    rebindItems();
+  });
+
+  document.getElementById('pf-delete-btn')?.addEventListener('click', async () => {
+    if (!confirm('¿Eliminar este proceso?')) return;
+    try {
+      await deleteProcess(existingProc.id);
+      closeModal();
+      await refreshData();
+      showToast('Proceso eliminado');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById('process-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const saved = await saveProcess({
+        id: existingProc?.id,
+        process_number: document.getElementById('pf-number').value,
+        petition_number: document.getElementById('pf-petition').value,
+        process_type: document.getElementById('pf-type').value,
+        title: document.getElementById('pf-title').value,
+        entity: document.getElementById('pf-entity').value,
+        status: document.getElementById('pf-status').value,
+        deadline_date: document.getElementById('pf-deadline').value || null,
+        presentation_date: document.getElementById('pf-pres-date').value || null,
+        bcv_rate: Number(document.getElementById('pf-bcv-rate').value) || 0,
+        bcv_date: document.getElementById('pf-bcv-date').value || null,
+        base_budget_bs: Number(document.getElementById('pf-base-budget').value) || 0,
+        offer_base_bs: Number(document.getElementById('pf-offer-base').value) || 0,
+        analyst_name: document.getElementById('pf-analyst').value,
+        analyst_contact: src.analyst_contact || '',
+        items,
+        google_doc_url: existingProc?.google_doc_url || '',
+        notes: document.getElementById('pf-notes').value
+      });
+      closeModal();
+      await refreshData();
+      showToast(isEdit ? 'Proceso actualizado' : 'Proceso guardado');
+      if (saved?.id) openProcessDetailModal(saved.id);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
+function openProcessDetailModal(processId) {
+  const proc = (state.processes || []).find((p) => p.id === processId);
+  if (!proc) return;
+
+  const stInfo = getProcessStatusInfo(proc.status);
+  const dl = getDaysUntilDeadline(proc.deadline_date);
+  const calc = computeProcessCalculations(proc.offer_base_bs);
+  const items = Array.isArray(proc.items) ? proc.items : [];
+  const docsCfg = getDocsConfig();
+
+  const itemsHtml = items.length
+    ? items
+        .map((it) => {
+          const query = `${it.description || ''} ${it.detail || ''}`.trim();
+          return `
+            <div class="proc-item-card">
+              <div style="font-weight:700; font-size:13.5px;">${escapeHTML(it.description)}</div>
+              <div class="helper-text" style="margin:0;">
+                Cantidad: <strong>${it.qty || 1} ${escapeHTML(it.unit || 'c/u')}</strong>
+                ${it.material ? ` · Código: ${escapeHTML(it.material)}` : ''}
+              </div>
+              ${it.detail ? `<div class="helper-text" style="margin:0;">${escapeHTML(it.detail)}</div>` : ''}
+              <div class="search-chips">
+                <a class="search-chip" href="${buildMercadoLibreUrl(it.description)}" target="_blank" rel="noopener">🟡 MercadoLibre</a>
+                <a class="search-chip" href="${buildGoogleSearchUrl(query)}" target="_blank" rel="noopener">🔍 Google</a>
+              </div>
+            </div>
+          `;
+        })
+        .join('')
+    : `<div class="helper-text">No hay productos registrados en este proceso.</div>`;
+
+  openModal(
+    `${proc.process_number || 'Proceso'}`,
+    `
+    <div style="display:flex; flex-direction:column; gap:14px;">
+      <div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
+          <span class="badge ${stInfo.color}">${stInfo.label}</span>
+          <span class="badge ${dl.color}">📅 ${dl.label}</span>
+          <span class="badge slate">${escapeHTML(proc.process_type)}</span>
+        </div>
+        <h3 style="margin:0; font-size:17px;">${escapeHTML(proc.title)}</h3>
+        <div class="helper-text" style="margin-top:4px;">
+          ${escapeHTML(proc.entity || 'C.V.G VENALUM, C.A.')}
+          ${proc.petition_number ? ` · Petición N.º <strong>${escapeHTML(proc.petition_number)}</strong>` : ''}
+          ${proc.deadline_date ? `<br/>Cierre: <strong>${formatDateFull(proc.deadline_date)}</strong>` : ''}
+          ${proc.analyst_name ? `<br/>Analista: ${escapeHTML(proc.analyst_name)} ${proc.analyst_contact ? `(${escapeHTML(proc.analyst_contact)})` : ''}` : ''}
+        </div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-secondary btn-sm" id="pd-ics-btn" style="flex:1;">📅 Al Calendario</button>
+        <button class="btn btn-secondary btn-sm" id="pd-edit-btn" style="flex:1;">✏️ Editar</button>
+      </div>
+
+      <div class="calc-preview-box">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong>📄 Datos para las 8 Cartas</strong>
+          <span class="helper-text" style="margin:0;">BCV: Bs. ${formatBsNumber(proc.bcv_rate || state.exchangeRate)}</span>
+        </div>
+        ${
+          calc.base > 0
+            ? `
+          <div>
+            <div class="calc-row"><span>1. Base Imponible</span><strong>Bs. ${calc.baseFormatted}</strong></div>
+            <div class="calc-words">${calc.baseWords}</div>
+          </div>
+          <div>
+            <div class="calc-row"><span>2. Mantenimiento (1,5%)</span><strong class="text-amber">Bs. ${calc.maintenance15Formatted}</strong></div>
+            <div class="calc-words">${calc.maintenance15Words}</div>
+          </div>
+          <div>
+            <div class="calc-row"><span>3. Resp. Social (3%)</span><strong class="text-emerald">Bs. ${calc.crs3Formatted}</strong></div>
+            <div class="calc-words">${calc.crs3Words}</div>
+          </div>
+          <div class="divider"></div>
+          <div class="calc-row"><span class="text-muted">Presentación: ${formatSpanishLongDate(proc.presentation_date || proc.deadline_date || todayISO())}</span><strong>c/IVA: Bs. ${calc.totalWithIvaFormatted}</strong></div>
+        `
+            : `<div class="helper-text" style="margin:0;">Pulsa <strong>Editar</strong> e ingresa tu <strong>Base Imponible en Bs.</strong> para calcular los montos y generar las cartas en Google Docs.</div>`
+        }
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        ${
+          proc.google_doc_url
+            ? `<a href="${escapeHTML(proc.google_doc_url)}" target="_blank" rel="noopener" class="btn btn-indigo btn-full" style="text-decoration:none;">📂 Abrir Cartas en Google Docs</a>`
+            : ''
+        }
+        <button class="btn btn-primary btn-full" id="pd-generate-doc-btn">
+          ${proc.google_doc_url ? '🔄 Regenerar copia en Google Docs' : '📄 Generar 8 Cartas en Google Docs'}
+        </button>
+        ${
+          !docsCfg.scriptUrl
+            ? `<div class="helper-text" style="text-align:center; margin:0;">Configura tu Google Apps Script en <strong>Ajustes</strong> para activar la generación automática.</div>`
+            : ''
+        }
+      </div>
+
+      <div>
+        <strong style="display:block; margin-bottom:8px; font-size:14px;">📦 Productos a cotizar (${items.length})</strong>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          ${itemsHtml}
+        </div>
+      </div>
+
+      ${
+        proc.status !== 'ganado'
+          ? `<button class="btn btn-secondary btn-full" id="pd-convert-order-btn">🏆 ¡Ganamos! Pasar a Pedidos</button>`
+          : ''
+      }
+    </div>
+  `
+  );
+
+  document.getElementById('pd-edit-btn')?.addEventListener('click', () => openProcessFormModal(proc));
+
+  document.getElementById('pd-ics-btn')?.addEventListener('click', () => {
+    try {
+      downloadProcessICS(proc);
+      showToast('Evento de calendario descargado');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById('pd-generate-doc-btn')?.addEventListener('click', async () => {
+    if (Number(proc.offer_base_bs) <= 0) {
+      showToast('Primero edita el proceso e ingresa tu Base Imponible en Bs.', true);
+      return;
+    }
+    const btn = document.getElementById('pd-generate-doc-btn');
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Generando en Google Drive...';
+    try {
+      const res = await generateGoogleDocForProcess(proc, getDocsConfig());
+      await saveProcess({ ...proc, google_doc_url: res.docUrl, status: proc.status === 'por_cotizar' ? 'cotizado' : proc.status });
+      await refreshData();
+      showToast('¡Cartas creadas en Google Docs!');
+      openProcessDetailModal(proc.id);
+      if (res.docUrl) window.open(res.docUrl, '_blank', 'noopener');
+    } catch (err) {
+      showToast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  });
+
+  document.getElementById('pd-convert-order-btn')?.addEventListener('click', async () => {
+    if (!confirm('¿Marcar este proceso como GANADO y crear el pedido en la pestaña Pedidos?')) return;
+    try {
+      const rate = Number(proc.bcv_rate) || state.exchangeRate;
+      const totalBs = round2((Number(proc.offer_base_bs) || 0) * 1.16);
+      const amountUsd = rate > 0 ? round2(totalBs / rate) : 0;
+      await saveOrder({
+        client_name: proc.entity || 'C.V.G VENALUM, C.A.',
+        description: `${proc.process_number} — ${proc.title}`,
+        invoice_number: proc.petition_number || '',
+        status: 'en_proceso',
+        currency: 'VES',
+        amount_original: totalBs,
+        exchange_rate: rate,
+        amount_usd: amountUsd,
+        order_date: todayISO(),
+        notes: `Proceso ganado (${proc.process_type}). ${proc.notes || ''}`.trim()
+      });
+      await saveProcess({ ...proc, status: 'ganado' });
+      closeModal();
+      await refreshData();
+      showToast('¡Proceso pasado a Pedidos Ganados! 🏆');
+      switchTab('orders');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 }
 
 // =========================================================
@@ -645,6 +1310,7 @@ function renderInvestmentsTab() {
 // =========================================================
 function renderSettingsTab() {
   const cfg = getCloudConfig();
+  const docsCfg = getDocsConfig();
   const mode = getStorageMode();
   const user = getCurrentUser();
   const isLight = document.body.classList.contains('light-theme');
@@ -669,6 +1335,25 @@ function renderSettingsTab() {
     `
         : ''
     }
+
+    <div class="card" style="display:flex; flex-direction:column; gap:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong>📄 Cartas en Google Docs (Apps Script)</strong>
+        <span class="badge ${docsCfg.scriptUrl && docsCfg.secret ? 'emerald' : 'slate'}">${docsCfg.scriptUrl && docsCfg.secret ? 'Listo' : 'Pendiente'}</span>
+      </div>
+      <p class="helper-text" style="margin:0;">
+        Conecta el Apps Script de tu Google Drive (<code>google-apps-script/generar_cartas.gs</code>) para crear automáticamente copias editables de tus 8 cartas por cada proceso.
+      </p>
+      <div class="form-group">
+        <label class="form-label">URL de la Aplicación Web (Apps Script)</label>
+        <input type="url" class="input" id="gdocs-url" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHTML(docsCfg.scriptUrl)}" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Clave Secreta (SECRET_TOKEN)</label>
+        <input type="password" class="input" id="gdocs-secret" placeholder="Tu clave secreta del script" value="${escapeHTML(docsCfg.secret)}" />
+      </div>
+      <button class="btn btn-primary btn-full" id="gdocs-save-btn">Guardar conexión Google Docs</button>
+    </div>
 
     <div class="card" style="display:flex; flex-direction:column; gap:12px;">
       <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -738,6 +1423,14 @@ function renderSettingsTab() {
     await signOutSupabase();
     showAuthGate('');
     showToast('Sesión cerrada');
+  });
+
+  document.getElementById('gdocs-save-btn')?.addEventListener('click', () => {
+    const url = document.getElementById('gdocs-url').value;
+    const secret = document.getElementById('gdocs-secret').value;
+    saveDocsConfig(url, secret);
+    showToast('Conexión de Google Docs guardada');
+    renderSettingsTab();
   });
 
   document.getElementById('sb-connect-btn')?.addEventListener('click', async () => {

@@ -44,6 +44,29 @@ export function getCurrentUser() {
   return currentUser;
 }
 
+export function getDocsConfig() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DOCS_CONFIG);
+    if (!raw) return { scriptUrl: '', secret: '' };
+    const parsed = JSON.parse(raw);
+    return {
+      scriptUrl: (parsed.scriptUrl || '').trim(),
+      secret: (parsed.secret || '').trim()
+    };
+  } catch {
+    return { scriptUrl: '', secret: '' };
+  }
+}
+
+export function saveDocsConfig(scriptUrl, secret) {
+  const clean = {
+    scriptUrl: (scriptUrl || '').trim(),
+    secret: (secret || '').trim()
+  };
+  localStorage.setItem(STORAGE_KEYS.DOCS_CONFIG, JSON.stringify(clean));
+  return clean;
+}
+
 export function enterLocalMode() {
   supabaseClient = null;
   currentUser = null;
@@ -59,7 +82,8 @@ function readLocalData() {
         exchangeRate: Number(parsed.exchangeRate) || DEFAULT_EXCHANGE_RATE,
         orders: Array.isArray(parsed.orders) ? parsed.orders : [],
         payments: Array.isArray(parsed.payments) ? parsed.payments : [],
-        investments: Array.isArray(parsed.investments) ? parsed.investments : []
+        investments: Array.isArray(parsed.investments) ? parsed.investments : [],
+        processes: Array.isArray(parsed.processes) ? parsed.processes : []
       };
     }
   } catch {
@@ -69,7 +93,8 @@ function readLocalData() {
     exchangeRate: DEFAULT_EXCHANGE_RATE,
     orders: [],
     payments: [],
-    investments: []
+    investments: [],
+    processes: []
   };
 }
 
@@ -79,7 +104,12 @@ function writeLocalData(data) {
 
 export function hasLocalData() {
   const d = readLocalData();
-  return d.orders.length > 0 || d.payments.length > 0 || d.investments.length > 0;
+  return (
+    d.orders.length > 0 ||
+    d.payments.length > 0 ||
+    d.investments.length > 0 ||
+    d.processes.length > 0
+  );
 }
 
 async function loadSupabaseCreateClient() {
@@ -232,26 +262,105 @@ export async function testAndConnectSupabase(url, anonKey) {
 
 export async function loadAllData() {
   if (currentMode === 'cloud' && supabaseClient) {
-    const [settingsRes, ordersRes, paymentsRes, investmentsRes] = await Promise.all([
+    const [settingsRes, ordersRes, paymentsRes, investmentsRes, processesRes] = await Promise.all([
       supabaseClient.from('app_settings').select('*').eq('id', 'default').maybeSingle(),
       supabaseClient.from('orders').select('*').order('order_date', { ascending: false }).order('created_at', { ascending: false }),
       supabaseClient.from('payments').select('*').order('payment_date', { ascending: false }).order('created_at', { ascending: false }),
-      supabaseClient.from('investments').select('*').order('purchase_date', { ascending: false }).order('created_at', { ascending: false })
+      supabaseClient.from('investments').select('*').order('purchase_date', { ascending: false }).order('created_at', { ascending: false }),
+      supabaseClient.from('processes').select('*').order('deadline_date', { ascending: true }).order('created_at', { ascending: false })
     ]);
 
     if (ordersRes.error) throw new Error(ordersRes.error.message);
     if (paymentsRes.error) throw new Error(paymentsRes.error.message);
     if (investmentsRes.error) throw new Error(investmentsRes.error.message);
+    // Si la tabla processes aún no se creó en Supabase, devolvemos [] sin romper la app
+    const processes = processesRes.error ? [] : processesRes.data || [];
 
     return {
       exchangeRate: Number(settingsRes.data?.exchange_rate) || DEFAULT_EXCHANGE_RATE,
       orders: ordersRes.data || [],
       payments: paymentsRes.data || [],
-      investments: investmentsRes.data || []
+      investments: investmentsRes.data || [],
+      processes
     };
   }
 
   return readLocalData();
+}
+
+export async function saveProcess(procPayload) {
+  const now = new Date().toISOString();
+  const isEdit = Boolean(procPayload.id);
+  const record = {
+    id: procPayload.id || generateId(),
+    process_number: (procPayload.process_number || '').trim(),
+    petition_number: (procPayload.petition_number || '').trim(),
+    process_type: procPayload.process_type || 'Contratación Directa',
+    title: (procPayload.title || '').trim(),
+    entity: (procPayload.entity || 'C.V.G VENALUM, C.A.').trim(),
+    status: procPayload.status || 'por_cotizar',
+    deadline_date: procPayload.deadline_date || null,
+    presentation_date: procPayload.presentation_date || null,
+    bcv_rate: Number(procPayload.bcv_rate) || 0,
+    bcv_date: procPayload.bcv_date || null,
+    base_budget_bs: Number(procPayload.base_budget_bs) || 0,
+    offer_base_bs: Number(procPayload.offer_base_bs) || 0,
+    analyst_name: (procPayload.analyst_name || '').trim(),
+    analyst_contact: (procPayload.analyst_contact || '').trim(),
+    items: Array.isArray(procPayload.items) ? procPayload.items : [],
+    google_doc_url: (procPayload.google_doc_url || '').trim(),
+    notes: (procPayload.notes || '').trim(),
+    updated_at: now
+  };
+
+  if (currentMode === 'cloud' && supabaseClient) {
+    if (isEdit) {
+      const { data, error } = await supabaseClient
+        .from('processes')
+        .update(record)
+        .eq('id', record.id)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      return data;
+    } else {
+      record.created_at = now;
+      const { data, error } = await supabaseClient
+        .from('processes')
+        .insert(record)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      return data;
+    }
+  }
+
+  const local = readLocalData();
+  if (!Array.isArray(local.processes)) local.processes = [];
+  if (isEdit) {
+    const idx = local.processes.findIndex((p) => p.id === record.id);
+    if (idx >= 0) {
+      local.processes[idx] = { ...local.processes[idx], ...record };
+    } else {
+      local.processes.unshift({ ...record, created_at: now });
+    }
+  } else {
+    local.processes.unshift({ ...record, created_at: now });
+  }
+  writeLocalData(local);
+  return record;
+}
+
+export async function deleteProcess(processId) {
+  if (currentMode === 'cloud' && supabaseClient) {
+    const { error } = await supabaseClient.from('processes').delete().eq('id', processId);
+    if (error) throw new Error(error.message);
+    return;
+  }
+
+  const local = readLocalData();
+  local.processes = (local.processes || []).filter((p) => p.id !== processId);
+  writeLocalData(local);
 }
 
 export async function saveExchangeRate(rate) {
