@@ -71,7 +71,7 @@ const state = {
   processes: [],
   orderFilter: 'todos',
   orderSearch: '',
-  processFilter: 'activos',
+  processFilter: 'pendientes',
   processSearch: '',
   investmentSearch: '',
   activeOrderId: null,
@@ -499,8 +499,8 @@ function renderProcessesTab() {
     const matchFilter =
       state.processFilter === 'todos'
         ? true
-        : state.processFilter === 'activos'
-        ? p.status === 'por_cotizar' || p.status === 'cotizado' || p.status === 'entregado'
+        : state.processFilter === 'pendientes'
+        ? p.status === 'por_cotizar' || p.status === 'cotizado'
         : p.status === state.processFilter;
     const matchQuery =
       !q ||
@@ -516,11 +516,11 @@ function renderProcessesTab() {
   );
 
   const filterPills = [
-    { value: 'activos', label: 'Activos' },
-    { value: 'por_cotizar', label: 'Por cotizar' },
-    { value: 'cotizado', label: 'Cotizado' },
+    { value: 'pendientes', label: 'Pendientes' },
     { value: 'entregado', label: 'Entregado' },
     { value: 'ganado', label: 'Ganados' },
+    { value: 'por_cotizar', label: 'Por cotizar' },
+    { value: 'cotizado', label: 'Cotizado' },
     { value: 'todos', label: 'Todos' }
   ];
 
@@ -946,6 +946,25 @@ function openProcessDetailModal(processId) {
         </div>
       </div>
 
+      <div style="display:flex; flex-direction:column; gap:6px;">
+        <span class="form-label" style="margin:0;">Estado rápido</span>
+        <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px;">
+          ${[
+            { value: 'por_cotizar', label: 'Por cotizar' },
+            { value: 'cotizado', label: 'Cotizado' },
+            { value: 'entregado', label: 'Entregado' }
+          ]
+            .map(
+              (s) => `
+              <button type="button" class="pill ${proc.status === s.value ? 'active' : ''}" data-quick-status="${s.value}" style="text-align:center; padding:9px 6px;">
+                ${s.label}
+              </button>
+            `
+            )
+            .join('')}
+        </div>
+      </div>
+
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <button class="btn btn-secondary btn-sm" id="pd-ics-btn" style="flex:1;">📅 Al Calendario</button>
         <button class="btn btn-secondary btn-sm" id="pd-edit-btn" style="flex:1;">✏️ Editar</button>
@@ -1024,6 +1043,22 @@ function openProcessDetailModal(processId) {
     </div>
   `
   );
+
+  document.querySelectorAll('[data-quick-status]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const nextStatus = btn.dataset.quickStatus;
+      if (nextStatus === proc.status) return;
+      try {
+        await saveProcess({ ...proc, status: nextStatus });
+        await refreshData();
+        const label = getProcessStatusInfo(nextStatus).label;
+        showToast(`Estado actualizado a: ${label}`);
+        openProcessDetailModal(proc.id);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
 
   document.getElementById('pd-edit-btn')?.addEventListener('click', () => openProcessFormModal(proc));
 
