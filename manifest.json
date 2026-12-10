@@ -1,0 +1,18 @@
+{
+  "name": "R5 Control — Pedidos, Cobros e Inversiones",
+  "short_name": "R5 Control",
+  "description": "Control personal de pedidos ganados, abonos, cobros en USD/VES e inversiones.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

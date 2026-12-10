@@ -1,0 +1,1420 @@
+import {
+  DEFAULT_EXCHANGE_RATE,
+  ORDER_STATUSES,
+  PAYMENT_METHODS,
+  PURCHASE_METHODS,
+  STORAGE_KEYS
+} from './config.js';
+import {
+  addPayment,
+  clearCloudConfig,
+  deleteInvestment,
+  deleteOrder,
+  deletePayment,
+  getCloudConfig,
+  getStorageMode,
+  hasLocalData,
+  importBackupJSON,
+  initDatabase,
+  loadAllData,
+  migrateLocalToCloud,
+  saveExchangeRate,
+  saveInvestment,
+  saveOrder,
+  testAndConnectSupabase
+} from './db.js';
+import {
+  computeDashboardStats,
+  computeOrderStats,
+  escapeHTML,
+  formatDateFull,
+  formatDateShort,
+  formatOriginalAmount,
+  formatUSD,
+  formatVES,
+  getStatusInfo,
+  round2,
+  todayISO,
+  toUSD
+} from './utils.js';
+
+const state = {
+  tab: 'dashboard',
+  exchangeRate: DEFAULT_EXCHANGE_RATE,
+  orders: [],
+  payments: [],
+  investments: [],
+  orderFilter: 'todos',
+  orderSearch: '',
+  investmentSearch: '',
+  activeOrderId: null,
+  loading: true
+};
+
+// DOM references
+const mainView = document.getElementById('main-view');
+const headerRateValue = document.getElementById('header-rate-value');
+const syncStatusLabel = document.getElementById('sync-status-label');
+const ratePillBtn = document.getElementById('rate-pill-btn');
+const modalBackdrop = document.getElementById('modal-backdrop');
+const modalTitle = document.getElementById('modal-title');
+const modalBody = document.getElementById('modal-body');
+const modalCloseBtn = document.getElementById('modal-close-btn');
+const toastEl = document.getElementById('toast');
+
+let toastTimer = null;
+
+function showToast(message, isError = false) {
+  toastEl.textContent = message;
+  toastEl.classList.toggle('error', isError);
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.classList.remove('show');
+  }, 3000);
+}
+
+function openModal(title, htmlContent) {
+  modalTitle.textContent = title;
+  modalBody.innerHTML = htmlContent;
+  modalBackdrop.classList.add('open');
+}
+
+function closeModal() {
+  modalBackdrop.classList.remove('open');
+  modalBody.innerHTML = '';
+}
+
+modalCloseBtn.addEventListener('click', closeModal);
+modalBackdrop.addEventListener('click', (e) => {
+  if (e.target === modalBackdrop) closeModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && modalBackdrop.classList.contains('open')) closeModal();
+});
+
+// Theme init
+function applyTheme(theme) {
+  document.body.classList.toggle('light-theme', theme === 'light');
+  localStorage.setItem(STORAGE_KEYS.THEME, theme);
+}
+
+applyTheme(localStorage.getItem(STORAGE_KEYS.THEME) || 'dark');
+
+// Navigation
+document.querySelectorAll('.nav-item').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.tab = btn.dataset.tab;
+    document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b === btn));
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+});
+
+ratePillBtn.addEventListener('click', () => openRateModal());
+
+function updateHeader() {
+  headerRateValue.textContent = formatVES(state.exchangeRate);
+  const mode = getStorageMode();
+  if (mode === 'cloud') {
+    syncStatusLabel.innerHTML = `<span class="status-dot cloud"></span><span>Nube Supabase</span>`;
+  } else {
+    syncStatusLabel.innerHTML = `<span class="status-dot local"></span><span>Modo local</span>`;
+  }
+}
+
+async function refreshData() {
+  try {
+    const data = await loadAllData();
+    state.exchangeRate = data.exchangeRate || DEFAULT_EXCHANGE_RATE;
+    state.orders = data.orders || [];
+    state.payments = data.payments || [];
+    state.investments = data.investments || [];
+    state.loading = false;
+    updateHeader();
+    render();
+  } catch (err) {
+    state.loading = false;
+    showToast(err.message || 'Error cargando datos', true);
+    render();
+  }
+}
+
+function render() {
+  updateHeader();
+  if (state.loading) {
+    mainView.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-state-icon">⏳</div>
+        <h3>Cargando tus datos...</h3>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.tab === 'dashboard') renderDashboard();
+  else if (state.tab === 'orders') renderOrdersTab();
+  else if (state.tab === 'investments') renderInvestmentsTab();
+  else if (state.tab === 'settings') renderSettingsTab();
+}
+
+// =========================================================
+// TAB 1: DASHBOARD (INICIO)
+// =========================================================
+function renderDashboard() {
+  const stats = computeDashboardStats(state.orders, state.payments, state.investments);
+  const mode = getStorageMode();
+
+  const pendingOrders = state.orders
+    .filter((o) => o.status !== 'cancelado')
+    .map((o) => ({ order: o, st: computeOrderStats(o, state.payments, state.investments) }))
+    .filter(({ order, st }) => order.status === 'pendiente' || order.status === 'en_proceso' || st.pendingUsd > 0.01)
+    .slice(0, 6);
+
+  const cloudBanner =
+    mode === 'local'
+      ? `
+      <div class="info-banner">
+        <div>
+          <strong>☁️ Nube lista para conectar</strong><br/>
+          <span class="helper-text" style="color: var(--text-muted)">Estás en modo local. Conecta Supabase en Ajustes para sincronizar teléfono y PC.</span>
+        </div>
+        <button class="btn btn-sm btn-indigo" id="go-cloud-btn">Conectar</button>
+      </div>
+    `
+      : '';
+
+  const methodsHtml =
+    stats.paymentsByMethod.length > 0
+      ? stats.paymentsByMethod
+          .map(
+            (m) => `
+        <div class="method-row">
+          <div class="method-name">
+            <span>${escapeHTML(m.method)}</span>
+            <span class="method-count">(${m.count} ${m.count === 1 ? 'pago' : 'pagos'})</span>
+          </div>
+          <div style="text-align:right">
+            <div class="fw-700 text-emerald">${formatUSD(m.usd)}</div>
+            <div class="helper-text">${formatVES(m.usd * state.exchangeRate)}</div>
+          </div>
+        </div>
+      `
+          )
+          .join('')
+      : `<div class="helper-text">Aún no has registrado abonos. Cuando registres un pago verás aquí de dónde entró la plata.</div>`;
+
+  const pendingListHtml =
+    pendingOrders.length > 0
+      ? pendingOrders.map(({ order, st }) => renderOrderCardHTML(order, st)).join('')
+      : `
+      <div class="empty-state">
+        <div class="empty-state-icon">📋</div>
+        <h3>Sin pedidos pendientes</h3>
+        <p>Registra el primer pedido que te ganaste para llevar el control de abonos, deuda y ganancia.</p>
+        <button class="btn btn-primary btn-sm" id="empty-new-order-btn">+ Nuevo pedido</button>
+      </div>
+    `;
+
+  mainView.innerHTML = `
+    ${cloudBanner}
+
+    <div class="kpi-grid">
+      <div class="kpi-card amber">
+        <span class="kpi-label">Me deben (Por cobrar)</span>
+        <span class="kpi-value">${formatUSD(stats.totalPendingUsd)}</span>
+        <span class="kpi-sub">${formatVES(stats.totalPendingUsd * state.exchangeRate)}</span>
+      </div>
+
+      <div class="kpi-card emerald">
+        <span class="kpi-label">Me han pagado</span>
+        <span class="kpi-value">${formatUSD(stats.totalPaidUsd)}</span>
+        <span class="kpi-sub">${formatVES(stats.totalPaidUsd * state.exchangeRate)}</span>
+      </div>
+
+      <div class="kpi-card rose">
+        <span class="kpi-label">Invertido (Compras)</span>
+        <span class="kpi-value">${formatUSD(stats.totalInvestedUsd)}</span>
+        <span class="kpi-sub">${formatVES(stats.totalInvestedUsd * state.exchangeRate)}</span>
+      </div>
+
+      <div class="kpi-card indigo">
+        <span class="kpi-label">Ganancia estimada</span>
+        <span class="kpi-value">${formatUSD(stats.estimatedProfitUsd)}</span>
+        <span class="kpi-sub">Flujo en mano: ${formatUSD(stats.netCashFlowUsd)}</span>
+      </div>
+    </div>
+
+    <div class="quick-actions">
+      <button class="btn btn-primary" id="quick-new-order">+ Nuevo pedido</button>
+      <button class="btn btn-secondary" id="quick-new-investment">+ Nueva compra</button>
+    </div>
+
+    <section>
+      <div class="section-header">
+        <h3 class="section-title">Pendientes y por cobrar (${stats.pendingOrdersCount})</h3>
+        <button class="link-btn" id="see-all-orders-btn">Ver todos →</button>
+      </div>
+      <div class="list-stack">
+        ${pendingListHtml}
+      </div>
+    </section>
+
+    <section>
+      <div class="section-header">
+        <h3 class="section-title">De dónde me han pagado</h3>
+      </div>
+      <div class="card">
+        ${methodsHtml}
+      </div>
+    </section>
+  `;
+
+  document.getElementById('go-cloud-btn')?.addEventListener('click', () => switchTab('settings'));
+  document.getElementById('quick-new-order')?.addEventListener('click', () => openOrderFormModal());
+  document.getElementById('empty-new-order-btn')?.addEventListener('click', () => openOrderFormModal());
+  document.getElementById('quick-new-investment')?.addEventListener('click', () => openInvestmentFormModal());
+  document.getElementById('see-all-orders-btn')?.addEventListener('click', () => switchTab('orders'));
+
+  attachOrderCardListeners();
+}
+
+function switchTab(tabName) {
+  state.tab = tabName;
+  document.querySelectorAll('.nav-item').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tabName);
+  });
+  render();
+}
+
+// =========================================================
+// TAB 2: PEDIDOS
+// =========================================================
+function renderOrderCardHTML(order, st) {
+  const statusInfo = getStatusInfo(order.status);
+  const progressClass = st.pctPaid >= 100 ? '' : 'partial';
+
+  return `
+    <article class="order-card" data-order-id="${order.id}">
+      <div class="order-card-top">
+        <div style="min-width: 0;">
+          <h4 class="order-client">${escapeHTML(order.client_name)}</h4>
+          <p class="order-desc">${escapeHTML(order.description)}</p>
+        </div>
+        <span class="badge ${statusInfo.color}">${statusInfo.label}</span>
+      </div>
+
+      <div class="order-meta">
+        <span>📅 ${formatDateShort(order.order_date)}</span>
+        ${order.invoice_number ? `<span>• 🧾 Fact. ${escapeHTML(order.invoice_number)}</span>` : ''}
+        ${st.orderPayments.length > 0 ? `<span>• 💳 ${st.orderPayments.length} ${st.orderPayments.length === 1 ? 'abono' : 'abonos'}</span>` : ''}
+        ${st.investedUsd > 0 ? `<span>• 📦 Inv: ${formatUSD(st.investedUsd)}</span>` : ''}
+      </div>
+
+      <div class="progress-wrap">
+        <div class="money-row">
+          <span class="money-total">${formatUSD(st.totalUsd)} <small class="text-muted" style="font-weight:500">(${formatVES(st.totalUsd * state.exchangeRate)})</small></span>
+          ${
+            st.pendingUsd > 0.01
+              ? `<span class="money-pending">Debe ${formatUSD(st.pendingUsd)}</span>`
+              : `<span class="money-paid">✓ Pagado</span>`
+          }
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill ${progressClass}" style="width: ${st.pctPaid}%"></div>
+        </div>
+        <div class="money-row">
+          <span class="helper-text">Abonado: <strong class="text-emerald">${formatUSD(st.paidUsd)}</strong> (${st.pctPaid}%)</span>
+          ${st.investedUsd > 0 ? `<span class="helper-text">Ganancia: <strong class="${st.profitUsd >= 0 ? 'text-emerald' : 'text-rose'}">${formatUSD(st.profitUsd)}</strong></span>` : ''}
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderOrdersTab() {
+  const query = state.orderSearch.trim().toLowerCase();
+
+  const filtered = state.orders
+    .map((o) => ({ order: o, st: computeOrderStats(o, state.payments, state.investments) }))
+    .filter(({ order, st }) => {
+      if (state.orderFilter === 'pendientes' && !['pendiente', 'en_proceso'].includes(order.status)) return false;
+      if (state.orderFilter === 'con_deuda' && (st.pendingUsd <= 0.01 || order.status === 'cancelado')) return false;
+      if (state.orderFilter === 'pagados' && st.paymentStatus !== 'pagado') return false;
+      if (state.orderFilter === 'completados' && order.status !== 'completado') return false;
+
+      if (query) {
+        const hay = `${order.client_name} ${order.description} ${order.invoice_number || ''} ${order.notes || ''}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+
+  const filters = [
+    { id: 'todos', label: 'Todos' },
+    { id: 'pendientes', label: 'Pendientes' },
+    { id: 'con_deuda', label: 'Me deben' },
+    { id: 'pagados', label: 'Pagados' },
+    { id: 'completados', label: 'Completados' }
+  ];
+
+  const listHtml =
+    filtered.length > 0
+      ? filtered.map(({ order, st }) => renderOrderCardHTML(order, st)).join('')
+      : `
+      <div class="empty-state">
+        <div class="empty-state-icon">🔎</div>
+        <h3>No hay pedidos aquí</h3>
+        <p>${state.orders.length === 0 ? 'Agrega tu primer pedido ganado para comenzar.' : 'Prueba cambiando el filtro o la búsqueda.'}</p>
+        ${state.orders.length === 0 ? `<button class="btn btn-primary btn-sm" id="orders-empty-add">+ Nuevo pedido</button>` : ''}
+      </div>
+    `;
+
+  mainView.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+      <h2 style="margin:0; font-size:20px;">Mis Pedidos</h2>
+      <button class="btn btn-primary btn-sm" id="orders-add-btn">+ Nuevo</button>
+    </div>
+
+    <div class="search-bar">
+      <input type="search" class="input" id="orders-search-input" placeholder="Buscar cliente, producto o factura..." value="${escapeHTML(state.orderSearch)}" />
+    </div>
+
+    <div class="filter-pills">
+      ${filters
+        .map(
+          (f) => `<button class="pill ${state.orderFilter === f.id ? 'active' : ''}" data-filter="${f.id}">${f.label}</button>`
+        )
+        .join('')}
+    </div>
+
+    <div class="list-stack">
+      ${listHtml}
+    </div>
+  `;
+
+  document.getElementById('orders-add-btn')?.addEventListener('click', () => openOrderFormModal());
+  document.getElementById('orders-empty-add')?.addEventListener('click', () => openOrderFormModal());
+
+  const searchInput = document.getElementById('orders-search-input');
+  searchInput?.addEventListener('input', (e) => {
+    state.orderSearch = e.target.value;
+    renderOrdersTab();
+    const el = document.getElementById('orders-search-input');
+    if (el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+  });
+
+  document.querySelectorAll('.pill[data-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.orderFilter = btn.dataset.filter;
+      renderOrdersTab();
+    });
+  });
+
+  attachOrderCardListeners();
+}
+
+function attachOrderCardListeners() {
+  document.querySelectorAll('.order-card[data-order-id]').forEach((card) => {
+    card.addEventListener('click', () => {
+      openOrderDetailModal(card.dataset.orderId);
+    });
+  });
+}
+
+// =========================================================
+// TAB 3: COMPRAS / INVERSIONES
+// =========================================================
+function renderInvestmentsTab() {
+  const query = state.investmentSearch.trim().toLowerCase();
+  const totalInvestedUsd = round2(state.investments.reduce((s, i) => s + (Number(i.amount_usd) || 0), 0));
+
+  const filtered = state.investments.filter((inv) => {
+    if (!query) return true;
+    const linkedOrder = state.orders.find((o) => o.id === inv.order_id);
+    const hay = `${inv.item_name} ${inv.supplier} ${inv.payment_method} ${inv.payment_detail || ''} ${inv.invoice_number || ''} ${linkedOrder?.client_name || ''}`.toLowerCase();
+    return hay.includes(query);
+  });
+
+  const listHtml =
+    filtered.length > 0
+      ? filtered
+          .map((inv) => {
+            const linkedOrder = state.orders.find((o) => o.id === inv.order_id);
+            return `
+            <article class="order-card" data-inv-id="${inv.id}">
+              <div class="order-card-top">
+                <div style="min-width:0;">
+                  <h4 class="order-client">${escapeHTML(inv.item_name)}</h4>
+                  <p class="order-desc">🏪 ${escapeHTML(inv.supplier || 'Sin proveedor')}</p>
+                </div>
+                <div style="text-align:right; flex-shrink:0;">
+                  <div class="fw-700 text-rose">${formatUSD(inv.amount_usd)}</div>
+                  <div class="helper-text">${inv.currency === 'VES' ? formatVES(inv.amount_original) : formatVES(inv.amount_usd * state.exchangeRate)}</div>
+                </div>
+              </div>
+
+              <div class="order-meta">
+                <span>📅 ${formatDateShort(inv.purchase_date)}</span>
+                <span>• 💳 ${escapeHTML(inv.payment_method)}${inv.payment_detail ? ` (${escapeHTML(inv.payment_detail)})` : ''}</span>
+                ${Number(inv.quantity) > 1 ? `<span>• Cant: ${inv.quantity}</span>` : ''}
+                ${inv.invoice_number ? `<span>• 🧾 ${escapeHTML(inv.invoice_number)}</span>` : ''}
+              </div>
+
+              ${
+                linkedOrder
+                  ? `<div><span class="badge indigo">🔗 Pedido: ${escapeHTML(linkedOrder.client_name)}</span></div>`
+                  : ''
+              }
+            </article>
+          `;
+          })
+          .join('')
+      : `
+      <div class="empty-state">
+        <div class="empty-state-icon">🛍️</div>
+        <h3>Sin compras registradas</h3>
+        <p>Anota aquí cuánto inviertes, dónde lo compraste, cómo lo pagaste y a qué precio.</p>
+        <button class="btn btn-primary btn-sm" id="inv-empty-add">+ Registrar compra</button>
+      </div>
+    `;
+
+  mainView.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+      <h2 style="margin:0; font-size:20px;">Compras e Inversión</h2>
+      <button class="btn btn-primary btn-sm" id="inv-add-btn">+ Nueva</button>
+    </div>
+
+    <div class="kpi-card rose">
+      <span class="kpi-label">Total invertido (${state.investments.length} ${state.investments.length === 1 ? 'compra' : 'compras'})</span>
+      <span class="kpi-value">${formatUSD(totalInvestedUsd)}</span>
+      <span class="kpi-sub">${formatVES(totalInvestedUsd * state.exchangeRate)} a tasa actual</span>
+    </div>
+
+    <div class="search-bar">
+      <input type="search" class="input" id="inv-search-input" placeholder="Buscar producto, tienda, método o factura..." value="${escapeHTML(state.investmentSearch)}" />
+    </div>
+
+    <div class="list-stack">
+      ${listHtml}
+    </div>
+  `;
+
+  document.getElementById('inv-add-btn')?.addEventListener('click', () => openInvestmentFormModal());
+  document.getElementById('inv-empty-add')?.addEventListener('click', () => openInvestmentFormModal());
+
+  const searchInput = document.getElementById('inv-search-input');
+  searchInput?.addEventListener('input', (e) => {
+    state.investmentSearch = e.target.value;
+    renderInvestmentsTab();
+    const el = document.getElementById('inv-search-input');
+    if (el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+  });
+
+  document.querySelectorAll('.order-card[data-inv-id]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const inv = state.investments.find((i) => i.id === card.dataset.invId);
+      if (inv) openInvestmentFormModal(inv);
+    });
+  });
+}
+
+// =========================================================
+// TAB 4: AJUSTES (NUBE SUPABASE, TASA, RESPALDO)
+// =========================================================
+function renderSettingsTab() {
+  const cfg = getCloudConfig();
+  const mode = getStorageMode();
+  const isLight = document.body.classList.contains('light-theme');
+  const localExists = hasLocalData();
+
+  mainView.innerHTML = `
+    <h2 style="margin:0; font-size:20px;">Ajustes y Nube</h2>
+
+    <div class="card" style="display:flex; flex-direction:column; gap:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong>☁️ Sincronización en la Nube (Supabase)</strong>
+        <span class="badge ${mode === 'cloud' ? 'emerald' : 'amber'}">${mode === 'cloud' ? 'Conectado' : 'Modo Local'}</span>
+      </div>
+      <p class="helper-text" style="margin:0;">
+        Crea un proyecto gratis en <strong>supabase.com</strong>, ejecuta el archivo <code>supabase/schema.sql</code> en el SQL Editor y pega aquí tu URL y Anon Key para sincronizar entre tu teléfono y tu computadora.
+      </p>
+
+      <div class="form-group">
+        <label class="form-label">Supabase Project URL</label>
+        <input type="url" class="input" id="sb-url" placeholder="https://tu-proyecto.supabase.co" value="${escapeHTML(cfg.url)}" />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Supabase Anon Key</label>
+        <input type="password" class="input" id="sb-key" placeholder="eyJhbGciOiJIUzI1NiIs..." value="${escapeHTML(cfg.anonKey)}" />
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-primary btn-full" id="sb-connect-btn">
+          ${mode === 'cloud' ? 'Actualizar conexión Supabase' : 'Conectar a Supabase'}
+        </button>
+        ${
+          mode === 'cloud' && localExists
+            ? `<button class="btn btn-indigo btn-full" id="sb-migrate-btn">⬆️ Subir datos locales a Supabase</button>`
+            : ''
+        }
+        ${
+          mode === 'cloud'
+            ? `<button class="btn btn-danger btn-sm btn-full" id="sb-disconnect-btn">Desconectar y volver a modo local</button>`
+            : ''
+        }
+      </div>
+    </div>
+
+    <div class="card" style="display:flex; flex-direction:column; gap:12px;">
+      <strong>💱 Tasa de cambio predeterminada</strong>
+      <div class="form-row">
+        <input type="number" step="0.01" class="input" id="settings-rate-input" value="${state.exchangeRate}" />
+        <button class="btn btn-secondary" id="settings-save-rate-btn">Guardar tasa</button>
+      </div>
+    </div>
+
+    <div class="card" style="display:flex; justify-content:space-between; align-items:center;">
+      <div>
+        <strong>🎨 Apariencia</strong>
+        <div class="helper-text">Tema actual: ${isLight ? 'Claro' : 'Oscuro'}</div>
+      </div>
+      <button class="btn btn-secondary btn-sm" id="toggle-theme-btn">Cambiar a ${isLight ? 'Oscuro' : 'Claro'}</button>
+    </div>
+
+    <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+      <strong>💾 Respaldo manual (JSON)</strong>
+      <p class="helper-text" style="margin:0;">Descarga una copia de todos tus pedidos, abonos y compras en un archivo.</p>
+      <div class="form-row">
+        <button class="btn btn-secondary btn-sm" id="export-json-btn">⬇️ Exportar JSON</button>
+        <button class="btn btn-secondary btn-sm" id="import-json-btn">⬆️ Importar JSON</button>
+      </div>
+      <input type="file" id="import-file-input" accept="application/json" style="display:none;" />
+    </div>
+  `;
+
+  document.getElementById('sb-connect-btn')?.addEventListener('click', async () => {
+    const url = document.getElementById('sb-url').value;
+    const key = document.getElementById('sb-key').value;
+    const btn = document.getElementById('sb-connect-btn');
+    btn.disabled = true;
+    btn.textContent = 'Conectando...';
+    try {
+      await testAndConnectSupabase(url, key);
+      showToast('¡Conectado a Supabase con éxito!');
+      await refreshData();
+    } catch (err) {
+      showToast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = 'Conectar a Supabase';
+    }
+  });
+
+  document.getElementById('sb-migrate-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await migrateLocalToCloud();
+      showToast(`Subidos: ${res.migratedOrders} pedidos, ${res.migratedPayments} abonos, ${res.migratedInvestments} compras`);
+      await refreshData();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById('sb-disconnect-btn')?.addEventListener('click', async () => {
+    if (!confirm('¿Desconectar Supabase en este dispositivo y volver al modo local?')) return;
+    clearCloudConfig();
+    showToast('Desconectado de Supabase');
+    await refreshData();
+  });
+
+  document.getElementById('settings-save-rate-btn')?.addEventListener('click', async () => {
+    const val = Number(document.getElementById('settings-rate-input').value);
+    if (!val || val <= 0) return showToast('Ingresa una tasa válida', true);
+    try {
+      state.exchangeRate = await saveExchangeRate(val);
+      updateHeader();
+      showToast(`Tasa actualizada a ${formatVES(state.exchangeRate)}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById('toggle-theme-btn')?.addEventListener('click', () => {
+    const next = document.body.classList.contains('light-theme') ? 'dark' : 'light';
+    applyTheme(next);
+    renderSettingsTab();
+  });
+
+  document.getElementById('export-json-btn')?.addEventListener('click', () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      exchangeRate: state.exchangeRate,
+      orders: state.orders,
+      payments: state.payments,
+      investments: state.investments
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `r5-control-respaldo-${todayISO()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Respaldo descargado');
+  });
+
+  const fileInput = document.getElementById('import-file-input');
+  document.getElementById('import-json-btn')?.addEventListener('click', () => fileInput.click());
+  fileInput?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      await importBackupJSON(parsed);
+      showToast('Respaldo importado con éxito');
+      await refreshData();
+    } catch (err) {
+      showToast(err.message || 'No se pudo importar el archivo', true);
+    }
+  });
+}
+
+// =========================================================
+// MODALS: TASA DEL DÍA
+// =========================================================
+function openRateModal() {
+  openModal(
+    'Tasa del día (Bs / USD)',
+    `
+    <form id="rate-form" style="display:flex; flex-direction:column; gap:14px;">
+      <div class="form-group">
+        <label class="form-label">¿A cuántos Bolívares está el Dólar hoy?</label>
+        <input type="number" step="0.01" min="0.01" class="input" id="modal-rate-input" value="${state.exchangeRate}" required />
+        <span class="helper-text">Esta tasa se usará automáticamente al registrar pedidos, abonos o compras en Bs.</span>
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">Guardar tasa</button>
+    </form>
+  `
+  );
+
+  const input = document.getElementById('modal-rate-input');
+  input?.focus();
+  input?.select();
+
+  document.getElementById('rate-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const val = Number(input.value);
+    if (!val || val <= 0) return showToast('Tasa inválida', true);
+    try {
+      state.exchangeRate = await saveExchangeRate(val);
+      closeModal();
+      render();
+      showToast(`Tasa guardada: ${formatVES(state.exchangeRate)}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
+// =========================================================
+// MODALS: NUEVO / EDITAR PEDIDO
+// =========================================================
+function openOrderFormModal(existingOrder = null) {
+  const isEdit = Boolean(existingOrder);
+  const o = existingOrder || {
+    client_name: '',
+    client_phone: '',
+    description: '',
+    invoice_number: '',
+    status: 'pendiente',
+    currency: 'USD',
+    amount_original: '',
+    exchange_rate: state.exchangeRate,
+    order_date: todayISO(),
+    due_date: '',
+    notes: ''
+  };
+
+  openModal(
+    isEdit ? 'Editar pedido' : 'Nuevo pedido ganado',
+    `
+    <form id="order-form" style="display:flex; flex-direction:column; gap:12px;">
+      <div class="form-group">
+        <label class="form-label">Cliente *</label>
+        <input type="text" class="input" id="of-client" placeholder="Nombre del cliente o empresa" value="${escapeHTML(o.client_name)}" required />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">¿Qué pidió? (Descripción) *</label>
+        <textarea class="textarea" id="of-desc" placeholder="Detalle del pedido, productos o servicio..." required>${escapeHTML(o.description)}</textarea>
+      </div>
+
+      <div class="form-row-3">
+        <div class="form-group">
+          <label class="form-label">Monto *</label>
+          <input type="number" step="0.01" min="0" class="input" id="of-amount" placeholder="0.00" value="${o.amount_original}" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Moneda</label>
+          <select class="select" id="of-currency">
+            <option value="USD" ${o.currency === 'USD' ? 'selected' : ''}>USD ($)</option>
+            <option value="VES" ${o.currency === 'VES' ? 'selected' : ''}>Bs (VES)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Tasa</label>
+          <input type="number" step="0.01" min="0.01" class="input" id="of-rate" value="${o.exchange_rate || state.exchangeRate}" />
+        </div>
+      </div>
+
+      <div class="conversion-preview" id="of-preview">
+        <span>Equivalente en USD:</span>
+        <strong>$0.00</strong>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Nº Factura / Ref.</label>
+          <input type="text" class="input" id="of-invoice" placeholder="Ej. FAC-0014" value="${escapeHTML(o.invoice_number)}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Estado</label>
+          <select class="select" id="of-status">
+            ${ORDER_STATUSES.map(
+              (s) => `<option value="${s.value}" ${o.status === s.value ? 'selected' : ''}>${s.label}</option>`
+            ).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Fecha pedido</label>
+          <input type="date" class="input" id="of-date" value="${o.order_date || todayISO()}" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Entrega estimada</label>
+          <input type="date" class="input" id="of-due" value="${o.due_date || ''}" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Teléfono / Contacto (opcional)</label>
+        <input type="text" class="input" id="of-phone" placeholder="Ej. 0414-0000000" value="${escapeHTML(o.client_phone)}" />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Notas (opcional)</label>
+        <textarea class="textarea" id="of-notes" placeholder="Detalles adicionales...">${escapeHTML(o.notes)}</textarea>
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-full">${isEdit ? 'Guardar cambios' : 'Guardar pedido'}</button>
+    </form>
+  `
+  );
+
+  const amountEl = document.getElementById('of-amount');
+  const currencyEl = document.getElementById('of-currency');
+  const rateEl = document.getElementById('of-rate');
+  const previewEl = document.getElementById('of-preview');
+
+  function updatePreview() {
+    const amt = Number(amountEl.value) || 0;
+    const cur = currencyEl.value;
+    const rate = Number(rateEl.value) || state.exchangeRate;
+    const usd = toUSD(amt, cur, rate);
+    if (cur === 'VES') {
+      previewEl.innerHTML = `<span>Equivalente en USD:</span><strong>${formatUSD(usd)}</strong>`;
+    } else {
+      previewEl.innerHTML = `<span>Equivalente en Bs:</span><strong>${formatVES(amt * rate)}</strong>`;
+    }
+  }
+
+  amountEl.addEventListener('input', updatePreview);
+  currencyEl.addEventListener('change', updatePreview);
+  rateEl.addEventListener('input', updatePreview);
+  updatePreview();
+
+  document.getElementById('order-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const currency = currencyEl.value;
+    const amountOriginal = Number(amountEl.value) || 0;
+    const rate = Number(rateEl.value) || state.exchangeRate;
+    const amountUsd = toUSD(amountOriginal, currency, rate);
+
+    try {
+      const saved = await saveOrder({
+        id: existingOrder?.id,
+        client_name: document.getElementById('of-client').value,
+        client_phone: document.getElementById('of-phone').value,
+        description: document.getElementById('of-desc').value,
+        invoice_number: document.getElementById('of-invoice').value,
+        status: document.getElementById('of-status').value,
+        currency,
+        amount_original: amountOriginal,
+        exchange_rate: rate,
+        amount_usd: amountUsd,
+        order_date: document.getElementById('of-date').value,
+        due_date: document.getElementById('of-due').value || null,
+        notes: document.getElementById('of-notes').value
+      });
+
+      closeModal();
+      await refreshData();
+      showToast(isEdit ? 'Pedido actualizado' : 'Pedido registrado');
+      if (isEdit && saved?.id) openOrderDetailModal(saved.id);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
+// =========================================================
+// MODAL: DETALLE DEL PEDIDO + ABONOS + COMPRAS VINCULADAS
+// =========================================================
+function openOrderDetailModal(orderId) {
+  const order = state.orders.find((o) => o.id === orderId);
+  if (!order) return;
+  state.activeOrderId = orderId;
+
+  const st = computeOrderStats(order, state.payments, state.investments);
+
+  const paymentsHtml =
+    st.orderPayments.length > 0
+      ? st.orderPayments
+          .map(
+            (p) => `
+        <div class="sub-item">
+          <div style="min-width:0;">
+            <div class="sub-item-title text-emerald">
+              +${formatUSD(p.amount_usd)}
+              ${p.currency === 'VES' ? `<span class="helper-text">(${formatVES(p.amount_original)} @ ${p.exchange_rate})</span>` : ''}
+            </div>
+            <div class="sub-item-meta">
+              💳 <strong>${escapeHTML(p.method)}</strong>${p.source_detail ? ` · ${escapeHTML(p.source_detail)}` : ''}
+            </div>
+            <div class="sub-item-meta">
+              📅 ${formatDateFull(p.payment_date)}${p.notes ? ` · ${escapeHTML(p.notes)}` : ''}
+            </div>
+          </div>
+          <button class="icon-delete" data-del-payment="${p.id}" title="Eliminar abono">🗑</button>
+        </div>
+      `
+          )
+          .join('')
+      : `<div class="helper-text">Aún no hay abonos registrados para este pedido.</div>`;
+
+  const investmentsHtml =
+    st.orderInvestments.length > 0
+      ? st.orderInvestments
+          .map(
+            (inv) => `
+        <div class="sub-item">
+          <div style="min-width:0;">
+            <div class="sub-item-title">${escapeHTML(inv.item_name)}</div>
+            <div class="sub-item-meta">
+              🏪 ${escapeHTML(inv.supplier || 'Sin tienda')} · 💳 ${escapeHTML(inv.payment_method)}
+            </div>
+            <div class="sub-item-meta">
+              <strong class="text-rose">${formatUSD(inv.amount_usd)}</strong>
+              ${inv.currency === 'VES' ? ` (${formatVES(inv.amount_original)})` : ''} · ${formatDateShort(inv.purchase_date)}
+            </div>
+          </div>
+          <button class="icon-delete" data-del-inv="${inv.id}" title="Eliminar compra">🗑</button>
+        </div>
+      `
+          )
+          .join('')
+      : `<div class="helper-text">Sin compras vinculadas a este pedido.</div>`;
+
+  openModal(
+    order.client_name,
+    `
+    <div style="display:flex; flex-direction:column; gap:14px;">
+      <div>
+        <div style="font-size:14.5px; color:var(--text);">${escapeHTML(order.description)}</div>
+        <div class="order-meta" style="margin-top:6px;">
+          <span>📅 ${formatDateFull(order.order_date)}</span>
+          ${order.invoice_number ? `<span>• 🧾 Fact. ${escapeHTML(order.invoice_number)}</span>` : ''}
+          ${order.client_phone ? `<span>• 📞 ${escapeHTML(order.client_phone)}</span>` : ''}
+          ${order.due_date ? `<span>• 🎯 Entrega: ${formatDateShort(order.due_date)}</span>` : ''}
+        </div>
+        ${order.notes ? `<div class="helper-text" style="margin-top:6px;">📝 ${escapeHTML(order.notes)}</div>` : ''}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Estado del pedido</label>
+        <select class="select" id="detail-status-select">
+          ${ORDER_STATUSES.map(
+            (s) => `<option value="${s.value}" ${order.status === s.value ? 'selected' : ''}>${s.label}</option>`
+          ).join('')}
+        </select>
+      </div>
+
+      <div class="detail-summary-grid">
+        <div class="detail-stat">
+          <div class="detail-stat-label">Total</div>
+          <div class="detail-stat-val">${formatUSD(st.totalUsd)}</div>
+        </div>
+        <div class="detail-stat">
+          <div class="detail-stat-label">Pagado</div>
+          <div class="detail-stat-val text-emerald">${formatUSD(st.paidUsd)}</div>
+        </div>
+        <div class="detail-stat">
+          <div class="detail-stat-label">Me deben</div>
+          <div class="detail-stat-val ${st.pendingUsd > 0.01 ? 'text-amber' : 'text-emerald'}">${formatUSD(st.pendingUsd)}</div>
+        </div>
+      </div>
+
+      ${
+        st.investedUsd > 0
+          ? `
+        <div class="card" style="padding:10px 12px; display:flex; justify-content:space-between; align-items:center;">
+          <span class="helper-text">Invertido: <strong class="text-rose">${formatUSD(st.investedUsd)}</strong></span>
+          <span class="helper-text">Ganancia neta: <strong class="${st.profitUsd >= 0 ? 'text-emerald' : 'text-rose'}">${formatUSD(st.profitUsd)}</strong></span>
+        </div>
+      `
+          : ''
+      }
+
+      <div class="divider"></div>
+
+      <div>
+        <div class="section-header">
+          <h4 class="section-title">Abonos y pagos (${st.orderPayments.length})</h4>
+          <button class="btn btn-primary btn-sm" id="detail-add-payment">+ Abono</button>
+        </div>
+        <div class="list-stack">
+          ${paymentsHtml}
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div>
+        <div class="section-header">
+          <h4 class="section-title">Compras de este pedido (${st.orderInvestments.length})</h4>
+          <button class="btn btn-secondary btn-sm" id="detail-add-investment">+ Compra</button>
+        </div>
+        <div class="list-stack">
+          ${investmentsHtml}
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="form-row">
+        <button class="btn btn-secondary btn-sm" id="detail-edit-order">✏️ Editar pedido</button>
+        <button class="btn btn-danger btn-sm" id="detail-delete-order">🗑 Eliminar</button>
+      </div>
+    </div>
+  `
+  );
+
+  document.getElementById('detail-status-select')?.addEventListener('change', async (e) => {
+    try {
+      await saveOrder({ ...order, status: e.target.value });
+      await refreshData();
+      showToast('Estado actualizado');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById('detail-add-payment')?.addEventListener('click', () => {
+    openPaymentFormModal(order, st.pendingUsd);
+  });
+
+  document.getElementById('detail-add-investment')?.addEventListener('click', () => {
+    openInvestmentFormModal(null, order.id);
+  });
+
+  document.getElementById('detail-edit-order')?.addEventListener('click', () => {
+    openOrderFormModal(order);
+  });
+
+  document.getElementById('detail-delete-order')?.addEventListener('click', async () => {
+    if (!confirm(`¿Eliminar el pedido de "${order.client_name}" y sus abonos?`)) return;
+    try {
+      await deleteOrder(order.id);
+      closeModal();
+      await refreshData();
+      showToast('Pedido eliminado');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.querySelectorAll('[data-del-payment]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('¿Eliminar este abono?')) return;
+      try {
+        await deletePayment(btn.dataset.delPayment);
+        await refreshData();
+        openOrderDetailModal(order.id);
+        showToast('Abono eliminado');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-del-inv]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('¿Eliminar esta compra?')) return;
+      try {
+        await deleteInvestment(btn.dataset.delInv);
+        await refreshData();
+        openOrderDetailModal(order.id);
+        showToast('Compra eliminada');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
+}
+
+// =========================================================
+// MODAL: REGISTRAR ABONO / PAGO
+// =========================================================
+function openPaymentFormModal(order, suggestedPendingUsd) {
+  openModal(
+    `Registrar abono · ${order.client_name}`,
+    `
+    <form id="payment-form" style="display:flex; flex-direction:column; gap:12px;">
+      <div class="helper-text">
+        Saldo pendiente actual: <strong class="text-amber">${formatUSD(suggestedPendingUsd)}</strong> (${formatVES(suggestedPendingUsd * state.exchangeRate)})
+      </div>
+
+      <div class="form-row-3">
+        <div class="form-group">
+          <label class="form-label">Monto *</label>
+          <input type="number" step="0.01" min="0.01" class="input" id="pf-amount" value="${suggestedPendingUsd > 0 ? suggestedPendingUsd : ''}" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Moneda</label>
+          <select class="select" id="pf-currency">
+            <option value="USD">USD ($)</option>
+            <option value="VES">Bs (VES)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Tasa</label>
+          <input type="number" step="0.01" min="0.01" class="input" id="pf-rate" value="${state.exchangeRate}" />
+        </div>
+      </div>
+
+      <div class="conversion-preview" id="pf-preview">
+        <span>Abono en USD:</span>
+        <strong>${formatUSD(suggestedPendingUsd)}</strong>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">¿De dónde / cómo te pagaron? *</label>
+        <select class="select" id="pf-method">
+          ${PAYMENT_METHODS.map((m) => `<option value="${m}">${m}</option>`).join('')}
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Banco, cuenta o referencia</label>
+        <input type="text" class="input" id="pf-detail" placeholder="Ej. Banesco Ref 4821, Zelle de Carlos..." />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Fecha del pago</label>
+        <input type="date" class="input" id="pf-date" value="${todayISO()}" required />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Nota (opcional)</label>
+        <input type="text" class="input" id="pf-notes" placeholder="Ej. Primer abono 50%" />
+      </div>
+
+      <div class="form-row">
+        <button type="button" class="btn btn-secondary" id="pf-back-btn">Volver</button>
+        <button type="submit" class="btn btn-primary">Guardar abono</button>
+      </div>
+    </form>
+  `
+  );
+
+  const amountEl = document.getElementById('pf-amount');
+  const currencyEl = document.getElementById('pf-currency');
+  const rateEl = document.getElementById('pf-rate');
+  const previewEl = document.getElementById('pf-preview');
+
+  function updatePreview() {
+    const amt = Number(amountEl.value) || 0;
+    const cur = currencyEl.value;
+    const rate = Number(rateEl.value) || state.exchangeRate;
+    const usd = toUSD(amt, cur, rate);
+    if (cur === 'VES') {
+      previewEl.innerHTML = `<span>Abono equivalente en USD:</span><strong>${formatUSD(usd)}</strong>`;
+    } else {
+      previewEl.innerHTML = `<span>Equivalente en Bs:</span><strong>${formatVES(amt * rate)}</strong>`;
+    }
+  }
+
+  amountEl.addEventListener('input', updatePreview);
+  currencyEl.addEventListener('change', () => {
+    if (currencyEl.value === 'VES' && Number(amountEl.value) === suggestedPendingUsd) {
+      amountEl.value = round2(suggestedPendingUsd * (Number(rateEl.value) || state.exchangeRate));
+    } else if (currencyEl.value === 'USD') {
+      const rate = Number(rateEl.value) || state.exchangeRate;
+      if (Math.abs(Number(amountEl.value) - round2(suggestedPendingUsd * rate)) < 1) {
+        amountEl.value = suggestedPendingUsd;
+      }
+    }
+    updatePreview();
+  });
+  rateEl.addEventListener('input', updatePreview);
+  updatePreview();
+
+  document.getElementById('pf-back-btn')?.addEventListener('click', () => openOrderDetailModal(order.id));
+
+  document.getElementById('payment-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const currency = currencyEl.value;
+    const amountOriginal = Number(amountEl.value) || 0;
+    const rate = Number(rateEl.value) || state.exchangeRate;
+    const amountUsd = toUSD(amountOriginal, currency, rate);
+
+    try {
+      await addPayment({
+        order_id: order.id,
+        currency,
+        amount_original: amountOriginal,
+        exchange_rate: rate,
+        amount_usd: amountUsd,
+        method: document.getElementById('pf-method').value,
+        source_detail: document.getElementById('pf-detail').value,
+        payment_date: document.getElementById('pf-date').value,
+        notes: document.getElementById('pf-notes').value
+      });
+
+      await refreshData();
+      showToast('Abono registrado');
+      openOrderDetailModal(order.id);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
+// =========================================================
+// MODAL: REGISTRAR / EDITAR COMPRA (INVERSIÓN)
+// =========================================================
+function openInvestmentFormModal(existingInv = null, preselectedOrderId = null) {
+  const isEdit = Boolean(existingInv);
+  const inv = existingInv || {
+    order_id: preselectedOrderId || '',
+    item_name: '',
+    supplier: '',
+    payment_method: 'Pago Móvil',
+    payment_detail: '',
+    quantity: 1,
+    unit_price: '',
+    currency: 'USD',
+    amount_original: '',
+    exchange_rate: state.exchangeRate,
+    invoice_number: '',
+    purchase_date: todayISO(),
+    notes: ''
+  };
+
+  const activeOrders = state.orders.filter((o) => o.status !== 'cancelado');
+
+  openModal(
+    isEdit ? 'Editar compra / inversión' : 'Registrar compra / inversión',
+    `
+    <form id="inv-form" style="display:flex; flex-direction:column; gap:12px;">
+      <div class="form-group">
+        <label class="form-label">¿Qué compraste? *</label>
+        <input type="text" class="input" id="if-item" placeholder="Ej. 10 cajas de material, repuestos..." value="${escapeHTML(inv.item_name)}" required />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">¿Dónde lo compraste? (Tienda / Proveedor) *</label>
+        <input type="text" class="input" id="if-supplier" placeholder="Ej. Distribuidora Central, Mayorista..." value="${escapeHTML(inv.supplier)}" required />
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">¿Cómo lo compraste?</label>
+          <select class="select" id="if-method">
+            ${PURCHASE_METHODS.map(
+              (m) => `<option value="${m}" ${inv.payment_method === m ? 'selected' : ''}>${m}</option>`
+            ).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Cuenta / Ref. (opcional)</label>
+          <input type="text" class="input" id="if-detail" placeholder="Ej. Mercantil / Efectivo" value="${escapeHTML(inv.payment_detail)}" />
+        </div>
+      </div>
+
+      <div class="form-row-3">
+        <div class="form-group">
+          <label class="form-label">Total pagado *</label>
+          <input type="number" step="0.01" min="0.01" class="input" id="if-amount" placeholder="0.00" value="${inv.amount_original}" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Moneda</label>
+          <select class="select" id="if-currency">
+            <option value="USD" ${inv.currency === 'USD' ? 'selected' : ''}>USD ($)</option>
+            <option value="VES" ${inv.currency === 'VES' ? 'selected' : ''}>Bs (VES)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Tasa</label>
+          <input type="number" step="0.01" min="0.01" class="input" id="if-rate" value="${inv.exchange_rate || state.exchangeRate}" />
+        </div>
+      </div>
+
+      <div class="conversion-preview" id="if-preview">
+        <span>Inversión en USD:</span>
+        <strong>$0.00</strong>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Cantidad (opcional)</label>
+          <input type="number" step="0.01" min="0.01" class="input" id="if-qty" value="${inv.quantity || 1}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Nº Factura / Recibo</label>
+          <input type="text" class="input" id="if-invoice" placeholder="Ej. 000412" value="${escapeHTML(inv.invoice_number)}" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Vincular a un pedido (opcional)</label>
+        <select class="select" id="if-order">
+          <option value="">— Inversión general (sin pedido específico) —</option>
+          ${activeOrders
+            .map(
+              (o) =>
+                `<option value="${o.id}" ${inv.order_id === o.id ? 'selected' : ''}>${escapeHTML(o.client_name)} — ${escapeHTML(o.description.slice(0, 32))}</option>`
+            )
+            .join('')}
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Fecha de compra</label>
+        <input type="date" class="input" id="if-date" value="${inv.purchase_date || todayISO()}" required />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Notas (opcional)</label>
+        <textarea class="textarea" id="if-notes" placeholder="Precio unitario, garantía, detalles...">${escapeHTML(inv.notes)}</textarea>
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-full">${isEdit ? 'Guardar cambios' : 'Guardar compra'}</button>
+      ${isEdit ? `<button type="button" class="btn btn-danger btn-full" id="if-delete-btn">🗑 Eliminar compra</button>` : ''}
+    </form>
+  `
+  );
+
+  const amountEl = document.getElementById('if-amount');
+  const currencyEl = document.getElementById('if-currency');
+  const rateEl = document.getElementById('if-rate');
+  const qtyEl = document.getElementById('if-qty');
+  const previewEl = document.getElementById('if-preview');
+
+  function updatePreview() {
+    const amt = Number(amountEl.value) || 0;
+    const cur = currencyEl.value;
+    const rate = Number(rateEl.value) || state.exchangeRate;
+    const qty = Number(qtyEl.value) || 1;
+    const usd = toUSD(amt, cur, rate);
+    const unitUsd = qty > 0 ? round2(usd / qty) : usd;
+    const unitHint = qty > 1 ? ` · ${formatUSD(unitUsd)} c/u` : '';
+    if (cur === 'VES') {
+      previewEl.innerHTML = `<span>Inversión en USD${unitHint}:</span><strong>${formatUSD(usd)}</strong>`;
+    } else {
+      previewEl.innerHTML = `<span>Equivalente en Bs${unitHint}:</span><strong>${formatVES(amt * rate)}</strong>`;
+    }
+  }
+
+  amountEl.addEventListener('input', updatePreview);
+  currencyEl.addEventListener('change', updatePreview);
+  rateEl.addEventListener('input', updatePreview);
+  qtyEl.addEventListener('input', updatePreview);
+  updatePreview();
+
+  document.getElementById('if-delete-btn')?.addEventListener('click', async () => {
+    if (!confirm('¿Eliminar esta compra?')) return;
+    try {
+      await deleteInvestment(existingInv.id);
+      closeModal();
+      await refreshData();
+      showToast('Compra eliminada');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById('inv-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const currency = currencyEl.value;
+    const amountOriginal = Number(amountEl.value) || 0;
+    const rate = Number(rateEl.value) || state.exchangeRate;
+    const amountUsd = toUSD(amountOriginal, currency, rate);
+    const qty = Number(qtyEl.value) || 1;
+    const unitPrice = qty > 0 ? round2(amountOriginal / qty) : amountOriginal;
+    const linkedOrderId = document.getElementById('if-order').value || null;
+
+    try {
+      await saveInvestment({
+        id: existingInv?.id,
+        order_id: linkedOrderId,
+        item_name: document.getElementById('if-item').value,
+        supplier: document.getElementById('if-supplier').value,
+        payment_method: document.getElementById('if-method').value,
+        payment_detail: document.getElementById('if-detail').value,
+        quantity: qty,
+        unit_price: unitPrice,
+        currency,
+        amount_original: amountOriginal,
+        exchange_rate: rate,
+        amount_usd: amountUsd,
+        invoice_number: document.getElementById('if-invoice').value,
+        purchase_date: document.getElementById('if-date').value,
+        notes: document.getElementById('if-notes').value
+      });
+
+      closeModal();
+      await refreshData();
+      showToast(isEdit ? 'Compra actualizada' : 'Compra registrada');
+      if (preselectedOrderId) openOrderDetailModal(preselectedOrderId);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
+// =========================================================
+// BOOTSTRAP
+// =========================================================
+async function boot() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+  const initRes = await initDatabase();
+  if (initRes.error) {
+    showToast(`Aviso nube: ${initRes.error}`, true);
+  }
+  await refreshData();
+}
+
+boot();
