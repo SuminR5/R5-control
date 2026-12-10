@@ -66,6 +66,23 @@ body {
   line-height: 1.45;
   min-height: 100dvh;
   overflow-x: hidden;
+  touch-action: manipulation;
+  overscroll-behavior-y: none;
+  -webkit-text-size-adjust: 100%;
+}
+
+html {
+  background: #ffffff;
+}
+
+html:has(body:not(.light-theme)) {
+  background: #0b1120;
+}
+
+.input,
+.select,
+.textarea {
+  font-size: 16px;
 }
 
 button,
@@ -987,6 +1004,7 @@ body.light-theme .textarea {
   background: #f5f5f7;
   border-color: rgba(60, 60, 67, 0.14);
   border-radius: 12px;
+  font-size: 16px;
 }
 
 body.light-theme .input:focus,
