@@ -10,8 +10,10 @@
 **R5 Control** es una PWA privada estilo nativo de iOS para **Suministros R5, C.A.** (Ciudad Guayana, Venezuela) diseñada para gestionar todo el ciclo de licitaciones con entes públicos (principalmente **CVG Venalum**) y el control financiero posterior:
 
 1. **Procesos / Licitaciones**: lectura local de pliegos PDF (formato `SU-002` de Venalum), control de fechas de cierre (con exportación `.ics` al calendario/widget del iPhone), búsqueda rápida de productos en MercadoLibre VE / Google, cálculo automático de montos legales (Base Imponible, 1,5% Mantenimiento, 3% Responsabilidad Social, IVA 16% y conversión a letras en español) y generación automática de las **8 cartas editables en Google Docs** + **exportación a PDF**.
-2. **Pedidos Ganados**: seguimiento de pedidos adjudicados, abonos parciales en USD/VES, métodos de pago y saldo pendiente por cobrar.
-3. **Compras / Inversiones**: registro de compras a proveedores (vinculables a un pedido) y cálculo de ganancia neta y flujo de caja.
+2. **Pedidos Ganados**: control de pedidos ya adjudicados en ejecución, con cruce automático contra Facturas emitidas para saber cuánto se ha entregado (%) y cuánto falta por entregar en `$`, además del costo/ganancia por pedido.
+3. **Facturas y Abonos (Control de Compromiso)**: registro de **Pedidos Facturados** (entrega total o parcial, indexados a USD con tasa BCV) y **Abonos** globales recibidos de Venalum, con cálculo real de saldo por cobrar (`Facturado − Abonos`) y exportación a Excel/CSV.
+4. **Compras / Inversiones**: registro de compras a proveedores (vinculables a un pedido) y cálculo de ganancia neta y flujo de caja.
+5. **Inicio (Dashboard)**: 5 KPIs reales — *Me deben (Facturado)*, *Pedidos por entregar*, *Me han pagado (Abonos)*, *Invertido (Compras)* y *Ganancia estimada total = (Facturado + Por entregar) − Compras*.
 
 ---
 
@@ -33,19 +35,20 @@
 
 | Archivo | Responsabilidad |
 |---|---|
-| `index.html` | Shell PWA, pantalla de Splash animado, pantalla de Login privado (`#auth-screen`), topbar, contenedor `#main-view`, barra inferior de 5 pestañas iOS y modal bottom-sheet. |
-| `css/styles.css` | Sistema visual nativo iOS (fondo blanco `#ffffff` por defecto, glassmorphism en barras, animaciones de apertura y transición direccional entre pestañas, burbujas rojas de notificación, sin zoom en iOS, inputs `16px`). |
+| `index.html` | Shell PWA, pantalla de Splash animado, Login privado (`#auth-screen`), topbar con botón `↻`, barra de 6 pestañas (bottom nav en iPhone / sidebar vertical colapsable en PC `>= 900px`), pull-to-refresh y modal bottom-sheet. |
+| `css/styles.css` | Sistema visual nativo iOS + Desktop full-screen (fondo blanco `#ffffff`, paleta cálida ámbar/esmeralda/índigo acorde al logo R5, sidebar colapsable `260px ↔ 78px`, glassmorphism, animaciones, burbujas rojas de notificación, sin zoom en iOS, inputs `16px`). |
 | `js/config.js` | Constantes: estados de pedidos, tipos y estados de procesos, métodos de pago/compra, claves `localStorage` (`STORAGE_KEYS`) y `DEFAULT_CLOUD_CONFIG`. |
 | `js/utils.js` | Formateo USD/VES, fechas, cálculo de métricas de dashboard y pedidos, `escapeHTML`, `generateId`. |
 | `js/processes.js` | Lógica de licitaciones: conversión de números a letras en español legal venezolano (`numberToSpanishWords`), cálculos automáticos (Base, 1,5%, 3%, IVA 16%), máscara de moneda venezolana en vivo (`.` miles / `,` decimales), lector local de PDFs Venalum (`parseVenalumPDF`), exportador `.ics` para calendario iOS y cliente del Apps Script (`generateGoogleDocForProcess`). |
-| `js/db.js` | Capa de datos dual (Supabase Auth + nube / respaldo local), manejo de sesión (`initDatabase`, `signInWithSupabase`, `signOutSupabase`), CRUD de `orders`, `payments`, `investments`, `processes`, `app_settings` y configuración de Google Docs (`getDocsConfig`, `saveDocsConfig`). |
-| `js/app.js` | Controlador principal, estado reactivo, vistas de las 5 pestañas (`Inicio`, `Procesos`, `Pedidos`, `Compras`, `Ajustes`), modales y animaciones de navegación. |
+| `js/db.js` | Capa de datos dual (Supabase Auth + nube / respaldo local), manejo de sesión (`initDatabase`, `signInWithSupabase`, `signOutSupabase`), CRUD de `orders`, `payments`, `investments`, `processes`, `invoices`, `abonos`, `app_settings` y configuración de Google Docs (`getDocsConfig`, `saveDocsConfig`). |
+| `js/app.js` | Controlador principal, estado reactivo, vistas de las 6 pestañas (`Inicio`, `Procesos`, `Pedidos`, `Facturas`, `Compras`, `Ajustes`), gestos iOS (*Pull-to-Refresh* y *Swipe*), cruce Pedidos↔Facturas, exportación CSV y modales. |
 | `sw.js` | Service Worker de la PWA. **Caché actual: `r5-control-v14`**. |
 | `manifest.json` | Configuración PWA (nombre, colores `#ffffff`, íconos PNG 192 y 512). |
 | `assets/` | `icon-192.png`, `icon-512.png`, `apple-touch-icon.png` (con fondo blanco para iOS Home Screen) y `logo-transparent.png`, `logo-128.png` (caja 3D R5 recortada con transparencia real, sin marco). |
 | `supabase/schema.sql` | Esquema base (`app_settings`, `orders`, `payments`, `investments`) con RLS estricto solo para `authenticated`. |
 | `supabase/secure_rls.sql` | Script de endurecimiento: revoca `anon` y restringe todas las tablas a `authenticated`. |
 | `supabase/processes_migration.sql` | Migración de la tabla `public.processes` con RLS estricto solo para `authenticated`. |
+| `supabase/invoices_abonos_migration.sql` | Migración de las tablas `public.invoices` (Pedidos Facturados) y `public.abonos` (Abonos recibidos) con RLS estricto solo para `authenticated`. |
 | `google-apps-script/generar_cartas.gs` | Script de Google Apps Script que duplica la plantilla de las 8 cartas en Drive y reemplaza las 15 etiquetas automáticamente. |
 
 ---
@@ -55,11 +58,12 @@
 Todas las tablas tienen **RLS habilitado**, **permisos revocados para `anon`**, y política `for all to authenticated using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated')`. En Supabase Dashboard está **desactivado el registro público** (*Allow new users to sign up: OFF*); solo existe 1 usuario autorizado.
 
 1. **`public.app_settings`**: `id ('default')`, `exchange_rate`, `updated_at`.
-2. **`public.processes`**:
-   - `id`, `process_number`, `petition_number`, `process_type` (`Contratación Directa`, `Concurso Cerrado`, `Concurso Abierto`, `Consulta de Precio`), `title`, `entity`, `status` (`por_cotizar`, `cotizado`, `entregado`, `ganado`, `perdido`, `descartado`), `deadline_date`, `presentation_date`, `bcv_rate`, `bcv_date`, `base_budget_bs`, `offer_base_bs`, `analyst_name`, `analyst_contact`, `items` (`jsonb`), `google_doc_url`, `notes`, `created_at`, `updated_at`.
+2. **`public.processes`**: `id`, `process_number`, `petition_number`, `process_type`, `title`, `entity`, `status`, `deadline_date`, `presentation_date`, `bcv_rate`, `bcv_date`, `base_budget_bs`, `offer_base_bs`, `analyst_name`, `analyst_contact`, `items` (`jsonb`), `google_doc_url`, `notes`, `created_at`, `updated_at`.
 3. **`public.orders`**: `id`, `client_name`, `client_phone`, `description`, `invoice_number`, `status`, `currency` (`USD`/`VES`), `amount_original`, `exchange_rate`, `amount_usd`, `order_date`, `due_date`, `notes`, `created_at`, `updated_at`.
-4. **`public.payments`**: `id`, `order_id` (FK cascade), `currency`, `amount_original`, `exchange_rate`, `amount_usd`, `method`, `source_detail`, `payment_date`, `notes`, `created_at`.
-5. **`public.investments`**: `id`, `order_id` (FK set null), `item_name`, `supplier`, `payment_method`, `payment_detail`, `quantity`, `unit_price`, `currency`, `amount_original`, `exchange_rate`, `amount_usd`, `invoice_number`, `purchase_date`, `notes`, `created_at`.
+4. **`public.invoices`**: `id`, `order_id` (FK set null), `process_number`, `sap_order_number`, `finality`, `client_name`, `subtotal_bs`, `bcv_rate`, `bcv_date`, `amount_usd`, `invoice_date`, `invoice_number`, `delivery_type` (`total`/`parcial`), `status` (`por_cobrar`/`pagada`), `notes`, `created_at`, `updated_at`.
+5. **`public.abonos`**: `id`, `invoice_id` (FK set null), `client_name`, `payment_date`, `amount_bs`, `bcv_rate`, `bcv_date`, `amount_usd`, `method`, `reference`, `notes`, `created_at`.
+6. **`public.payments`**: *(legacy por pedido)* `id`, `order_id` (FK cascade), `currency`, `amount_original`, `exchange_rate`, `amount_usd`, `method`, `source_detail`, `payment_date`, `notes`, `created_at`.
+7. **`public.investments`**: `id`, `order_id` (FK set null), `item_name`, `supplier`, `payment_method`, `payment_detail`, `quantity`, `unit_price`, `currency`, `amount_original`, `exchange_rate`, `amount_usd`, `invoice_number`, `purchase_date`, `notes`, `created_at`.
 
 ---
 
