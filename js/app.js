@@ -253,6 +253,17 @@ ratePillBtn.addEventListener('click', () => openRateModal());
 
 const refreshDataBtn = document.getElementById('refresh-data-btn');
 const sidebarSyncStatus = document.getElementById('sidebar-sync-status');
+const sidebarToggleBtn = document.getElementById('sidebar-toggle-btn');
+
+// Collapsible desktop sidebar state
+if (localStorage.getItem('r5_sidebar_collapsed_v1') === '1') {
+  document.body.classList.add('sidebar-collapsed');
+}
+
+sidebarToggleBtn?.addEventListener('click', () => {
+  const collapsed = document.body.classList.toggle('sidebar-collapsed');
+  localStorage.setItem('r5_sidebar_collapsed_v1', collapsed ? '1' : '0');
+});
 
 refreshDataBtn?.addEventListener('click', async () => {
   refreshDataBtn.classList.add('spinning');

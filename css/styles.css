@@ -1611,6 +1611,7 @@ body.light-theme .icon-pill-btn {
     margin: 0;
     padding-left: 260px;
     padding-bottom: 48px;
+    transition: padding-left 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* Transform bottom-nav into vertical left sidebar */
@@ -1622,7 +1623,7 @@ body.light-theme .icon-pill-btn {
     width: 260px;
     max-width: 260px;
     height: 100dvh;
-    padding: 24px 16px;
+    padding: 20px 14px;
     border-top: none;
     border-right: 1px solid var(--border);
     display: flex;
@@ -1631,6 +1632,7 @@ body.light-theme .icon-pill-btn {
     justify-content: flex-start;
     gap: 6px;
     background: var(--bg-elevated);
+    transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), padding 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   body.light-theme .bottom-nav {
@@ -1641,10 +1643,78 @@ body.light-theme .icon-pill-btn {
   .sidebar-brand {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 6px 10px 22px;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 6px 18px;
     margin-bottom: 8px;
     border-bottom: 1px solid var(--border);
+  }
+
+  .sidebar-brand-main {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+  }
+
+  .sidebar-toggle-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: transform 0.22s ease, background 0.16s ease, color 0.16s ease;
+  }
+
+  .sidebar-toggle-btn:hover {
+    color: var(--text);
+    background: var(--card-hover);
+  }
+
+  /* Collapsed desktop sidebar (icon-only rail) */
+  body.sidebar-collapsed .app-shell {
+    padding-left: 78px;
+  }
+
+  body.sidebar-collapsed .bottom-nav {
+    width: 78px;
+    max-width: 78px;
+    padding: 18px 10px;
+    align-items: center;
+  }
+
+  body.sidebar-collapsed .sidebar-brand {
+    flex-direction: column;
+    justify-content: center;
+    gap: 10px;
+    padding: 4px 0 14px;
+    width: 100%;
+  }
+
+  body.sidebar-collapsed .sidebar-brand-text,
+  body.sidebar-collapsed .nav-item span {
+    display: none;
+  }
+
+  body.sidebar-collapsed .sidebar-logo {
+    width: 40px;
+    height: 40px;
+  }
+
+  body.sidebar-collapsed .sidebar-toggle-btn svg {
+    transform: rotate(180deg);
+  }
+
+  body.sidebar-collapsed .nav-item {
+    justify-content: center;
+    padding: 13px;
+    width: 52px;
+    height: 52px;
   }
 
   .sidebar-logo {

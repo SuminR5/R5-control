@@ -40,7 +40,7 @@
 | `js/processes.js` | Lógica de licitaciones: conversión de números a letras en español legal venezolano (`numberToSpanishWords`), cálculos automáticos (Base, 1,5%, 3%, IVA 16%), máscara de moneda venezolana en vivo (`.` miles / `,` decimales), lector local de PDFs Venalum (`parseVenalumPDF`), exportador `.ics` para calendario iOS y cliente del Apps Script (`generateGoogleDocForProcess`). |
 | `js/db.js` | Capa de datos dual (Supabase Auth + nube / respaldo local), manejo de sesión (`initDatabase`, `signInWithSupabase`, `signOutSupabase`), CRUD de `orders`, `payments`, `investments`, `processes`, `app_settings` y configuración de Google Docs (`getDocsConfig`, `saveDocsConfig`). |
 | `js/app.js` | Controlador principal, estado reactivo, vistas de las 5 pestañas (`Inicio`, `Procesos`, `Pedidos`, `Compras`, `Ajustes`), modales y animaciones de navegación. |
-| `sw.js` | Service Worker de la PWA. **Caché actual: `r5-control-v11`**. |
+| `sw.js` | Service Worker de la PWA. **Caché actual: `r5-control-v12`**. |
 | `manifest.json` | Configuración PWA (nombre, colores `#ffffff`, íconos PNG 192 y 512). |
 | `assets/` | `icon-192.png`, `icon-512.png`, `apple-touch-icon.png` (con fondo blanco para iOS Home Screen) y `logo-transparent.png`, `logo-128.png` (caja 3D R5 recortada con transparencia real, sin marco). |
 | `supabase/schema.sql` | Esquema base (`app_settings`, `orders`, `payments`, `investments`) con RLS estricto solo para `authenticated`. |
