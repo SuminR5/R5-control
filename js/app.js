@@ -437,6 +437,53 @@ function render() {
   else if (state.tab === 'settings') renderSettingsTab();
 }
 
+// Cruce automático entre Pedidos Ganados, Facturas emitidas y Compras (costos)
+function computeOrderDeliveryStats(order, invoices = [], investments = []) {
+  const totalUsd = round2(Number(order.amount_usd) || 0);
+  const descUpper = String(order.description || '').toUpperCase();
+  const sapUpper = String(order.invoice_number || '').trim().toUpperCase();
+
+  const linkedInvoices = (invoices || []).filter((inv) => {
+    if (inv.order_id && inv.order_id === order.id) return true;
+    const procNum = String(inv.process_number || '').trim().toUpperCase();
+    if (procNum.length >= 5 && descUpper.includes(procNum)) return true;
+    const invSap = String(inv.sap_order_number || '').trim().toUpperCase();
+    if (sapUpper && invSap && sapUpper === invSap) return true;
+    return false;
+  });
+
+  const invoicedUsd = round2(
+    linkedInvoices.reduce((s, inv) => s + (Number(inv.amount_usd) || 0), 0)
+  );
+  const remainingDeliveryUsd =
+    order.status === 'completado' || order.status === 'cancelado'
+      ? 0
+      : round2(Math.max(0, totalUsd - invoicedUsd));
+  const pctDelivered =
+    totalUsd > 0
+      ? Math.min(100, Math.round((invoicedUsd / totalUsd) * 100))
+      : order.status === 'completado'
+      ? 100
+      : 0;
+
+  const orderInvestments = (investments || []).filter((i) => i.order_id === order.id);
+  const investedUsd = round2(
+    orderInvestments.reduce((s, i) => s + (Number(i.amount_usd) || 0), 0)
+  );
+  const profitUsd = round2(totalUsd - investedUsd);
+
+  return {
+    totalUsd,
+    linkedInvoices,
+    invoicedUsd,
+    remainingDeliveryUsd,
+    pctDelivered,
+    orderInvestments,
+    investedUsd,
+    profitUsd
+  };
+}
+
 // =========================================================
 // TAB 1: DASHBOARD (INICIO)
 // =========================================================
@@ -545,7 +592,7 @@ function renderDashboard() {
     `
       : '';
 
-  // Finanzas reales basadas en FACTURAS emitidas y ABONOS recibidos
+  // Finanzas reales basadas en FACTURAS emitidas, PEDIDOS POR ENTREGAR y ABONOS recibidos
   const totalFacturadoUsd = round2(
     (state.invoices || []).reduce((acc, inv) => acc + (Number(inv.amount_usd) || 0), 0)
   );
@@ -554,7 +601,20 @@ function renderDashboard() {
       stats.totalPaidUsd
   );
   const totalPorCobrarRealUsd = round2(Math.max(0, totalFacturadoUsd - totalAbonosUsd));
-  const gananciaEstimadaRealUsd = round2(totalFacturadoUsd - stats.totalInvestedUsd);
+
+  const ordersToDeliver = (state.orders || [])
+    .filter((o) => o.status !== 'cancelado' && o.status !== 'completado')
+    .map((o) => ({ order: o, del: computeOrderDeliveryStats(o, state.invoices, state.investments) }))
+    .filter(({ del }) => del.remainingDeliveryUsd > 0.01);
+
+  const totalPorEntregarUsd = round2(
+    ordersToDeliver.reduce((acc, { del }) => acc + del.remainingDeliveryUsd, 0)
+  );
+
+  // Ganancia estimada = (Facturado + Lo que falta por entregar de pedidos ganados) - Invertido (Compras)
+  const gananciaEstimadaRealUsd = round2(
+    totalFacturadoUsd + totalPorEntregarUsd - stats.totalInvestedUsd
+  );
   const flujoRealUsd = round2(totalAbonosUsd - stats.totalInvestedUsd);
 
   mainView.innerHTML = `
@@ -566,6 +626,12 @@ function renderDashboard() {
         <span class="kpi-label">Me deben (Facturado)</span>
         <span class="kpi-value">${formatUSD(totalPorCobrarRealUsd)}</span>
         <span class="kpi-sub">Facturado: ${formatUSD(totalFacturadoUsd)}</span>
+      </div>
+
+      <div class="kpi-card blue" id="kpi-go-orders" style="cursor:pointer;">
+        <span class="kpi-label">Pedidos por entregar</span>
+        <span class="kpi-value">${formatUSD(totalPorEntregarUsd)}</span>
+        <span class="kpi-sub">${ordersToDeliver.length} ${ordersToDeliver.length === 1 ? 'pedido activo' : 'pedidos activos'}</span>
       </div>
 
       <div class="kpi-card emerald" id="kpi-go-abonos" style="cursor:pointer;">
@@ -580,10 +646,10 @@ function renderDashboard() {
         <span class="kpi-sub">${formatVES(stats.totalInvestedUsd * state.exchangeRate)}</span>
       </div>
 
-      <div class="kpi-card indigo">
-        <span class="kpi-label">Ganancia s/ Facturado</span>
+      <div class="kpi-card indigo kpi-span-full">
+        <span class="kpi-label">Ganancia estimada total</span>
         <span class="kpi-value">${formatUSD(gananciaEstimadaRealUsd)}</span>
-        <span class="kpi-sub">Flujo en mano: ${formatUSD(flujoRealUsd)}</span>
+        <span class="kpi-sub">Facturado + Por entregar − Compras · Flujo en mano: ${formatUSD(flujoRealUsd)}</span>
       </div>
     </div>
 
@@ -594,7 +660,7 @@ function renderDashboard() {
 
     <section>
       <div class="section-header">
-        <h3 class="section-title">Pedidos en ejecución (${pendingOrders.length})</h3>
+        <h3 class="section-title">Pedidos por entregar (${ordersToDeliver.length})</h3>
         <button class="link-btn" id="see-all-orders-btn">Ver todos →</button>
       </div>
       <div class="list-stack">
@@ -617,6 +683,7 @@ function renderDashboard() {
     state.invoiceSubTab = 'facturas';
     switchTab('invoices');
   });
+  document.getElementById('kpi-go-orders')?.addEventListener('click', () => switchTab('orders'));
   document.getElementById('kpi-go-abonos')?.addEventListener('click', () => {
     state.invoiceSubTab = 'abonos';
     switchTab('invoices');
@@ -1307,7 +1374,8 @@ function openProcessDetailModal(processId) {
 // =========================================================
 function renderOrderCardHTML(order, st) {
   const statusInfo = getStatusInfo(order.status);
-  const progressClass = st.pctPaid >= 100 ? '' : 'partial';
+  const del = computeOrderDeliveryStats(order, state.invoices, state.investments);
+  const progressClass = del.pctDelivered >= 100 ? '' : 'partial';
 
   return `
     <article class="order-card" data-order-id="${order.id}">
@@ -1321,26 +1389,26 @@ function renderOrderCardHTML(order, st) {
 
       <div class="order-meta">
         <span>📅 ${formatDateShort(order.order_date)}</span>
-        ${order.invoice_number ? `<span>• 🧾 Fact. ${escapeHTML(order.invoice_number)}</span>` : ''}
-        ${st.orderPayments.length > 0 ? `<span>• 💳 ${st.orderPayments.length} ${st.orderPayments.length === 1 ? 'abono' : 'abonos'}</span>` : ''}
-        ${st.investedUsd > 0 ? `<span>• 📦 Inv: ${formatUSD(st.investedUsd)}</span>` : ''}
+        ${order.invoice_number ? `<span>• Pedido ${escapeHTML(order.invoice_number)}</span>` : ''}
+        ${del.linkedInvoices.length > 0 ? `<span>• 🧾 ${del.linkedInvoices.length} ${del.linkedInvoices.length === 1 ? 'factura' : 'facturas'}</span>` : ''}
+        ${del.investedUsd > 0 ? `<span>• 📦 Costo: ${formatUSD(del.investedUsd)}</span>` : ''}
       </div>
 
       <div class="progress-wrap">
         <div class="money-row">
-          <span class="money-total">${formatUSD(st.totalUsd)} <small class="text-muted" style="font-weight:500">(${formatVES(st.totalUsd * state.exchangeRate)})</small></span>
+          <span class="money-total">${formatUSD(del.totalUsd)} <small class="text-muted" style="font-weight:500">(${formatVES(del.totalUsd * state.exchangeRate)})</small></span>
           ${
-            st.pendingUsd > 0.01
-              ? `<span class="money-pending">Debe ${formatUSD(st.pendingUsd)}</span>`
-              : `<span class="money-paid">✓ Pagado</span>`
+            del.remainingDeliveryUsd > 0.01
+              ? `<span class="money-pending">Falta ${formatUSD(del.remainingDeliveryUsd)}</span>`
+              : `<span class="money-paid">✓ Entregado 100%</span>`
           }
         </div>
         <div class="progress-track">
-          <div class="progress-fill ${progressClass}" style="width: ${st.pctPaid}%"></div>
+          <div class="progress-fill ${progressClass}" style="width: ${del.pctDelivered}%"></div>
         </div>
         <div class="money-row">
-          <span class="helper-text">Abonado: <strong class="text-emerald">${formatUSD(st.paidUsd)}</strong> (${st.pctPaid}%)</span>
-          ${st.investedUsd > 0 ? `<span class="helper-text">Ganancia: <strong class="${st.profitUsd >= 0 ? 'text-emerald' : 'text-rose'}">${formatUSD(st.profitUsd)}</strong></span>` : ''}
+          <span class="helper-text">Entregado/Fact.: <strong class="text-emerald">${formatUSD(del.invoicedUsd)}</strong> (${del.pctDelivered}%)</span>
+          ${del.investedUsd > 0 ? `<span class="helper-text">Ganancia: <strong class="${del.profitUsd >= 0 ? 'text-emerald' : 'text-rose'}">${formatUSD(del.profitUsd)}</strong></span>` : ''}
         </div>
       </div>
     </article>
@@ -2525,6 +2593,27 @@ function openOrderDetailModal(orderId) {
   state.activeOrderId = orderId;
 
   const st = computeOrderStats(order, state.payments, state.investments);
+  const del = computeOrderDeliveryStats(order, state.invoices, state.investments);
+
+  const linkedInvoicesHtml =
+    del.linkedInvoices.length > 0
+      ? del.linkedInvoices
+          .map(
+            (inv) => `
+        <div class="sub-item" data-open-linked-inv="${inv.id}" style="cursor:pointer;">
+          <div style="min-width:0;">
+            <div class="sub-item-title">
+              🧾 Factura #${escapeHTML(inv.invoice_number || 'S/N')} · <span class="text-emerald">${formatUSD(inv.amount_usd)}</span>
+            </div>
+            <div class="sub-item-meta">
+              ${inv.delivery_type === 'parcial' ? '🟡 Entrega parcial' : '🟢 Entrega total'} · Bs. ${formatBsNumber(inv.subtotal_bs)} · ${formatDDMMYYYY(inv.invoice_date)}
+            </div>
+          </div>
+        </div>
+      `
+          )
+          .join('')
+      : `<div class="helper-text">Aún no has facturado entregas para este pedido.</div>`;
 
   const paymentsHtml =
     st.orderPayments.length > 0
@@ -2600,16 +2689,16 @@ function openOrderDetailModal(orderId) {
 
       <div class="detail-summary-grid">
         <div class="detail-stat">
-          <div class="detail-stat-label">Total</div>
-          <div class="detail-stat-val">${formatUSD(st.totalUsd)}</div>
+          <div class="detail-stat-label">Total Pedido</div>
+          <div class="detail-stat-val">${formatUSD(del.totalUsd)}</div>
         </div>
         <div class="detail-stat">
-          <div class="detail-stat-label">Pagado</div>
-          <div class="detail-stat-val text-emerald">${formatUSD(st.paidUsd)}</div>
+          <div class="detail-stat-label">Entregado / Fact.</div>
+          <div class="detail-stat-val text-emerald">${formatUSD(del.invoicedUsd)}</div>
         </div>
         <div class="detail-stat">
-          <div class="detail-stat-label">Me deben</div>
-          <div class="detail-stat-val ${st.pendingUsd > 0.01 ? 'text-amber' : 'text-emerald'}">${formatUSD(st.pendingUsd)}</div>
+          <div class="detail-stat-label">Falta entregar</div>
+          <div class="detail-stat-val ${del.remainingDeliveryUsd > 0.01 ? 'text-amber' : 'text-emerald'}">${formatUSD(del.remainingDeliveryUsd)}</div>
         </div>
       </div>
 
@@ -2617,8 +2706,8 @@ function openOrderDetailModal(orderId) {
         st.investedUsd > 0
           ? `
         <div class="card" style="padding:10px 12px; display:flex; justify-content:space-between; align-items:center;">
-          <span class="helper-text">Invertido: <strong class="text-rose">${formatUSD(st.investedUsd)}</strong></span>
-          <span class="helper-text">Ganancia neta: <strong class="${st.profitUsd >= 0 ? 'text-emerald' : 'text-rose'}">${formatUSD(st.profitUsd)}</strong></span>
+          <span class="helper-text">Costo / Compras: <strong class="text-rose">${formatUSD(st.investedUsd)}</strong></span>
+          <span class="helper-text">Ganancia est.: <strong class="${del.profitUsd >= 0 ? 'text-emerald' : 'text-rose'}">${formatUSD(del.profitUsd)}</strong></span>
         </div>
       `
           : ''
@@ -2628,11 +2717,11 @@ function openOrderDetailModal(orderId) {
 
       <div>
         <div class="section-header">
-          <h4 class="section-title">Abonos y pagos (${st.orderPayments.length})</h4>
-          <button class="btn btn-primary btn-sm" id="detail-add-payment">+ Abono</button>
+          <h4 class="section-title">Entregas facturadas (${del.linkedInvoices.length})</h4>
+          <button class="btn btn-primary btn-sm" id="detail-quick-bill">+ Facturar</button>
         </div>
         <div class="list-stack">
-          ${paymentsHtml}
+          ${linkedInvoicesHtml}
         </div>
       </div>
 
@@ -2676,6 +2765,17 @@ function openOrderDetailModal(orderId) {
 
   document.getElementById('detail-add-investment')?.addEventListener('click', () => {
     openInvestmentFormModal(null, order.id);
+  });
+
+  document.getElementById('detail-quick-bill')?.addEventListener('click', () => {
+    openInvoiceFormModal(null, order);
+  });
+
+  document.querySelectorAll('[data-open-linked-inv]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const inv = (state.invoices || []).find((i) => i.id === el.dataset.openLinkedInv);
+      if (inv) openInvoiceFormModal(inv);
+    });
   });
 
   document.getElementById('detail-bill-order')?.addEventListener('click', () => {

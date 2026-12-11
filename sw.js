@@ -1,4 +1,4 @@
-const CACHE_NAME = 'r5-control-v13';
+const CACHE_NAME = 'r5-control-v14';
 const ASSETS = [
   './',
   './index.html',

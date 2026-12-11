@@ -40,7 +40,7 @@
 | `js/processes.js` | Lógica de licitaciones: conversión de números a letras en español legal venezolano (`numberToSpanishWords`), cálculos automáticos (Base, 1,5%, 3%, IVA 16%), máscara de moneda venezolana en vivo (`.` miles / `,` decimales), lector local de PDFs Venalum (`parseVenalumPDF`), exportador `.ics` para calendario iOS y cliente del Apps Script (`generateGoogleDocForProcess`). |
 | `js/db.js` | Capa de datos dual (Supabase Auth + nube / respaldo local), manejo de sesión (`initDatabase`, `signInWithSupabase`, `signOutSupabase`), CRUD de `orders`, `payments`, `investments`, `processes`, `app_settings` y configuración de Google Docs (`getDocsConfig`, `saveDocsConfig`). |
 | `js/app.js` | Controlador principal, estado reactivo, vistas de las 5 pestañas (`Inicio`, `Procesos`, `Pedidos`, `Compras`, `Ajustes`), modales y animaciones de navegación. |
-| `sw.js` | Service Worker de la PWA. **Caché actual: `r5-control-v13`**. |
+| `sw.js` | Service Worker de la PWA. **Caché actual: `r5-control-v14`**. |
 | `manifest.json` | Configuración PWA (nombre, colores `#ffffff`, íconos PNG 192 y 512). |
 | `assets/` | `icon-192.png`, `icon-512.png`, `apple-touch-icon.png` (con fondo blanco para iOS Home Screen) y `logo-transparent.png`, `logo-128.png` (caja 3D R5 recortada con transparencia real, sin marco). |
 | `supabase/schema.sql` | Esquema base (`app_settings`, `orders`, `payments`, `investments`) con RLS estricto solo para `authenticated`. |
@@ -97,6 +97,7 @@ El Apps Script (`google-apps-script/generar_cartas.gs`) reemplaza estas 15 etiqu
 - **`v11` — Diseño Desktop pantalla completa + Color cálido R5 + Gestos iOS + Eliminar directo**: Sidebar vertical izquierda en PC (`>= 900px`) con íconos grandes y cuadrículas multi-columna, paleta cálida con botones degradados ámbar/esmeralda/índigo acordes al logo R5, gestos táctiles (*Pull-to-Refresh* y deslizar para volver/cambiar pestaña), botón `↻` de sincronización manual y botón `🗑️` directo en el detalle del proceso.
 - **`v12` — Sidebar colapsable en PC**: Botón `‹` para minimizar/desplegar la barra izquierda a solo íconos (`78px`) guardando la preferencia.
 - **`v13` — Módulo `Facturas y Abonos` (Control de Compromiso)**: Nuevas tablas `invoices` y `abonos` en Supabase (`supabase/invoices_abonos_migration.sql`) con todas las columnas reales de Venalum (`N PROCESO`, `PEDIDO`, `FINALIDAD`, `SUBTOTAL`, `TASA BCV`, `FECHA TASA`, `MONTO $`, `FECHA FACTURA`, `N FACTURA`, entrega Total/Parcial + Abonos globales), Dashboard corregido para que "Me deben" solo cuente lo facturado menos abonos, botón `🧾 Facturar este pedido` desde Pedidos y exportación a Excel/CSV.
+- **`v14` — Cruce automático Pedidos ↔ Facturas + KPI `Pedidos por entregar` + Ganancia total real**: Cada Pedido Ganado calcula automáticamente cuánto se ha entregado/facturado (%) y cuánto falta por entregar; Dashboard agrega la casilla `Pedidos por entregar ($)` y calcula `Ganancia estimada total = (Facturado + Por entregar) − Compras`.
 
 ---
 

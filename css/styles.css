@@ -1051,6 +1051,26 @@ body.light-theme .nav-item.active {
 body.light-theme .kpi-card.amber {
   background: linear-gradient(180deg, #fffbeb 0%, #ffffff 58%);
 }
+body.light-theme .kpi-card.blue {
+  background: linear-gradient(180deg, #eff6ff 0%, #ffffff 58%);
+}
+.kpi-card.blue::before {
+  background: var(--blue);
+}
+.kpi-card.blue .kpi-value {
+  color: var(--blue);
+}
+.kpi-span-full {
+  grid-column: 1 / -1;
+}
+@media (min-width: 900px) {
+  .kpi-grid {
+    grid-template-columns: repeat(5, 1fr);
+  }
+  .kpi-span-full {
+    grid-column: auto;
+  }
+}
 body.light-theme .kpi-card.emerald {
   background: linear-gradient(180deg, #ecfdf5 0%, #ffffff 58%);
 }
