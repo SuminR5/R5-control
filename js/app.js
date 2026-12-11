@@ -251,14 +251,131 @@ document.querySelectorAll('.nav-item').forEach((btn) => {
 
 ratePillBtn.addEventListener('click', () => openRateModal());
 
+const refreshDataBtn = document.getElementById('refresh-data-btn');
+const sidebarSyncStatus = document.getElementById('sidebar-sync-status');
+
+refreshDataBtn?.addEventListener('click', async () => {
+  refreshDataBtn.classList.add('spinning');
+  await refreshData();
+  setTimeout(() => refreshDataBtn.classList.remove('spinning'), 350);
+  showToast('Datos actualizados');
+});
+
+// =========================================================
+// GESTOS NATIVOS iOS: PULL-TO-REFRESH & SWIPE PARA VOLVER/NAVEGAR
+// =========================================================
+(function setupNativeTouchGestures() {
+  const ptrEl = document.getElementById('ptr-indicator');
+  const ptrText = document.getElementById('ptr-text');
+
+  let startX = 0;
+  let startY = 0;
+  let pulling = false;
+  let pullDistance = 0;
+  let isRefreshing = false;
+
+  document.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length !== 1) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      pullDistance = 0;
+      pulling =
+        !isRefreshing &&
+        !modalBackdrop.classList.contains('open') &&
+        appShell.style.display !== 'none' &&
+        window.scrollY <= 2;
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!pulling || !ptrEl) return;
+      const dy = e.touches[0].clientY - startY;
+      const dx = Math.abs(e.touches[0].clientX - startX);
+      if (dy > 14 && dy > dx * 1.4 && window.scrollY <= 2) {
+        pullDistance = Math.min(dy * 0.55, 76);
+        ptrEl.classList.add('visible');
+        ptrEl.style.transform = `translate(-50%, ${pullDistance - 56}px)`;
+        if (ptrText) {
+          ptrText.textContent =
+            pullDistance >= 52 ? 'Suelta para actualizar' : 'Desliza para actualizar';
+        }
+      } else if (dy <= 0) {
+        pulling = false;
+        ptrEl.classList.remove('visible');
+        ptrEl.style.transform = 'translate(-50%, -80px)';
+      }
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    'touchend',
+    async (e) => {
+      // 1. Pull-to-refresh release
+      if (pulling && ptrEl) {
+        pulling = false;
+        if (pullDistance >= 52 && !isRefreshing) {
+          isRefreshing = true;
+          ptrEl.classList.add('refreshing');
+          ptrEl.style.transform = 'translate(-50%, 6px)';
+          if (ptrText) ptrText.textContent = 'Actualizando...';
+          await refreshData();
+          showToast('Datos actualizados');
+          setTimeout(() => {
+            ptrEl.classList.remove('visible', 'refreshing');
+            ptrEl.style.transform = 'translate(-50%, -80px)';
+            isRefreshing = false;
+          }, 280);
+        } else {
+          ptrEl.classList.remove('visible');
+          ptrEl.style.transform = 'translate(-50%, -80px)';
+        }
+        return;
+      }
+
+      // 2. Horizontal swipe gestures (volver en modal / cambiar pestaña)
+      const touch = e.changedTouches?.[0];
+      if (!touch) return;
+      const dx = touch.clientX - startX;
+      const dy = Math.abs(touch.clientY - startY);
+      if (Math.abs(dx) < 68 || dy > 65) return;
+
+      // Ignorar swipes sobre filtros con scroll horizontal o inputs
+      const target = e.target;
+      if (target?.closest?.('.filter-pills, input, textarea, select')) return;
+
+      if (modalBackdrop.classList.contains('open')) {
+        // Deslizar a la derecha o izquierda para volver / cerrar modal
+        closeModal();
+        return;
+      }
+
+      if (appShell.style.display === 'none') return;
+      const curIdx = TAB_ORDER.indexOf(state.tab);
+      if (dx < -68 && curIdx < TAB_ORDER.length - 1) {
+        switchTab(TAB_ORDER[curIdx + 1]);
+      } else if (dx > 68 && curIdx > 0) {
+        switchTab(TAB_ORDER[curIdx - 1]);
+      }
+    },
+    { passive: true }
+  );
+})();
+
 function updateHeader() {
   headerRateValue.textContent = formatVES(state.exchangeRate);
   const mode = getStorageMode();
-  if (mode === 'cloud') {
-    syncStatusLabel.innerHTML = `<span class="status-dot cloud"></span><span>Nube Supabase</span>`;
-  } else {
-    syncStatusLabel.innerHTML = `<span class="status-dot local"></span><span>Modo local</span>`;
-  }
+  const statusHtml =
+    mode === 'cloud'
+      ? `<span class="status-dot cloud"></span><span>Nube Supabase</span>`
+      : `<span class="status-dot local"></span><span>Modo local</span>`;
+  syncStatusLabel.innerHTML = statusHtml;
+  if (sidebarSyncStatus) sidebarSyncStatus.innerHTML = statusHtml;
 }
 
 async function refreshData() {
@@ -975,6 +1092,7 @@ function openProcessDetailModal(processId) {
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <button class="btn btn-secondary btn-sm" id="pd-ics-btn" style="flex:1;">📅 Al Calendario</button>
         <button class="btn btn-secondary btn-sm" id="pd-edit-btn" style="flex:1;">✏️ Editar</button>
+        <button class="btn btn-danger btn-sm" id="pd-delete-btn" title="Eliminar proceso">🗑️</button>
       </div>
 
       <div class="calc-preview-box">
@@ -1044,7 +1162,7 @@ function openProcessDetailModal(processId) {
 
       ${
         proc.status !== 'ganado'
-          ? `<button class="btn btn-secondary btn-full" id="pd-convert-order-btn">🏆 ¡Ganamos! Pasar a Pedidos</button>`
+          ? `<button class="btn btn-emerald btn-full" id="pd-convert-order-btn">🏆 ¡Ganamos! Pasar a Pedidos</button>`
           : ''
       }
     </div>
@@ -1068,6 +1186,18 @@ function openProcessDetailModal(processId) {
   });
 
   document.getElementById('pd-edit-btn')?.addEventListener('click', () => openProcessFormModal(proc));
+
+  document.getElementById('pd-delete-btn')?.addEventListener('click', async () => {
+    if (!confirm(`¿Eliminar el proceso "${proc.process_number || proc.title}"?`)) return;
+    try {
+      await deleteProcess(proc.id);
+      closeModal();
+      await refreshData();
+      showToast('Proceso eliminado');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 
   document.getElementById('pd-ics-btn')?.addEventListener('click', () => {
     try {

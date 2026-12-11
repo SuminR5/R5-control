@@ -77,6 +77,12 @@
   </div>
 
   <div class="app-shell" id="app-shell" style="display:none;">
+    <!-- Pull-to-refresh pill (mobile) -->
+    <div class="ptr-indicator" id="ptr-indicator" aria-hidden="true">
+      <span class="ptr-spinner">↻</span>
+      <span id="ptr-text">Desliza para actualizar</span>
+    </div>
+
     <header class="topbar">
       <div class="brand">
         <img class="brand-box-icon" src="./assets/logo-128.png" alt="R5" />
@@ -89,10 +95,19 @@
         </div>
       </div>
 
-      <button class="rate-pill" id="rate-pill-btn" title="Cambiar tasa Bs/USD">
-        <small>Tasa</small>
-        <span id="header-rate-value">Bs. 60,00</span>
-      </button>
+      <div class="topbar-actions">
+        <button class="icon-pill-btn" id="refresh-data-btn" title="Actualizar datos de Supabase" aria-label="Actualizar">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <polyline points="21 3 21 9 15 9"></polyline>
+          </svg>
+        </button>
+
+        <button class="rate-pill" id="rate-pill-btn" title="Cambiar tasa Bs/USD">
+          <small>Tasa</small>
+          <span id="header-rate-value">Bs. 60,00</span>
+        </button>
+      </div>
     </header>
 
     <main class="main-content" id="main-view">
@@ -100,6 +115,16 @@
     </main>
 
     <nav class="bottom-nav" aria-label="Navegación principal">
+      <div class="sidebar-brand">
+        <img class="sidebar-logo" src="./assets/logo-transparent.png" alt="R5 Control" />
+        <div>
+          <div class="sidebar-title">R5 Control</div>
+          <div class="brand-subtitle" id="sidebar-sync-status">
+            <span class="status-dot local"></span>
+            <span>Cargando...</span>
+          </div>
+        </div>
+      </div>
       <button class="nav-item active" data-tab="dashboard">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="7" height="9" rx="2"></rect>

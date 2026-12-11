@@ -40,7 +40,7 @@
 | `js/processes.js` | Lógica de licitaciones: conversión de números a letras en español legal venezolano (`numberToSpanishWords`), cálculos automáticos (Base, 1,5%, 3%, IVA 16%), máscara de moneda venezolana en vivo (`.` miles / `,` decimales), lector local de PDFs Venalum (`parseVenalumPDF`), exportador `.ics` para calendario iOS y cliente del Apps Script (`generateGoogleDocForProcess`). |
 | `js/db.js` | Capa de datos dual (Supabase Auth + nube / respaldo local), manejo de sesión (`initDatabase`, `signInWithSupabase`, `signOutSupabase`), CRUD de `orders`, `payments`, `investments`, `processes`, `app_settings` y configuración de Google Docs (`getDocsConfig`, `saveDocsConfig`). |
 | `js/app.js` | Controlador principal, estado reactivo, vistas de las 5 pestañas (`Inicio`, `Procesos`, `Pedidos`, `Compras`, `Ajustes`), modales y animaciones de navegación. |
-| `sw.js` | Service Worker de la PWA. **Caché actual: `r5-control-v10`**. |
+| `sw.js` | Service Worker de la PWA. **Caché actual: `r5-control-v11`**. |
 | `manifest.json` | Configuración PWA (nombre, colores `#ffffff`, íconos PNG 192 y 512). |
 | `assets/` | `icon-192.png`, `icon-512.png`, `apple-touch-icon.png` (con fondo blanco para iOS Home Screen) y `logo-transparent.png`, `logo-128.png` (caja 3D R5 recortada con transparencia real, sin marco). |
 | `supabase/schema.sql` | Esquema base (`app_settings`, `orders`, `payments`, `investments`) con RLS estricto solo para `authenticated`. |
@@ -94,6 +94,7 @@ El Apps Script (`google-apps-script/generar_cartas.gs`) reemplaza estas 15 etiqu
 - **`v8` — Máscara de moneda venezolana en vivo**: Separadores automáticos de miles (`.`) y decimales (`,`) al escribir + teclado numérico nativo (`inputmode="decimal"`) en Base Imponible, Tasa BCV y Presupuesto Base.
 - **`v9` — Flujo de estados rápido**: Filtro `Pendientes` (Por cotizar + Cotizado) y botones de cambio de estado en 1 toque (`Por cotizar` · `Cotizado` · `Entregado`) dentro del detalle del proceso.
 - **`v10` — Burbujas de notificación iOS**: Eliminado el contador del título `Procesos` y agregadas burbujas rojas estilo iOS (`#ff3b30`) en los filtros `Pendientes` y `Por cotizar`.
+- **`v11` — Diseño Desktop pantalla completa + Color cálido R5 + Gestos iOS + Eliminar directo**: Sidebar vertical izquierda en PC (`>= 900px`) con íconos grandes y cuadrículas multi-columna, paleta cálida con botones degradados ámbar/esmeralda/índigo acordes al logo R5, gestos táctiles (*Pull-to-Refresh* y deslizar para volver/cambiar pestaña), botón `↻` de sincronización manual y botón `🗑️` directo en el detalle del proceso.
 
 ---
 
