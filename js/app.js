@@ -10,7 +10,9 @@ import {
 import {
   addPayment,
   clearCloudConfig,
+  deleteAbono,
   deleteInvestment,
+  deleteInvoice,
   deleteOrder,
   deletePayment,
   deleteProcess,
@@ -24,9 +26,11 @@ import {
   initDatabase,
   loadAllData,
   migrateLocalToCloud,
+  saveAbono,
   saveDocsConfig,
   saveExchangeRate,
   saveInvestment,
+  saveInvoice,
   saveOrder,
   saveProcess,
   signInWithSupabase,
@@ -69,10 +73,14 @@ const state = {
   payments: [],
   investments: [],
   processes: [],
+  invoices: [],
+  abonos: [],
   orderFilter: 'todos',
   orderSearch: '',
   processFilter: 'pendientes',
   processSearch: '',
+  invoiceSubTab: 'facturas',
+  invoiceSearch: '',
   investmentSearch: '',
   activeOrderId: null,
   loading: true
@@ -217,7 +225,7 @@ function applyTheme(theme) {
 applyTheme(localStorage.getItem(STORAGE_KEYS.THEME) || 'light');
 
 // Navigation with iOS directional slide animation
-const TAB_ORDER = ['dashboard', 'processes', 'orders', 'investments', 'settings'];
+const TAB_ORDER = ['dashboard', 'processes', 'orders', 'invoices', 'investments', 'settings'];
 
 function animateTabTransition(direction) {
   mainView.classList.remove('tab-enter-right', 'tab-enter-left', 'tab-enter-fade');
@@ -397,6 +405,8 @@ async function refreshData() {
     state.payments = data.payments || [];
     state.investments = data.investments || [];
     state.processes = data.processes || [];
+    state.invoices = data.invoices || [];
+    state.abonos = data.abonos || [];
     state.loading = false;
     updateHeader();
     render();
@@ -422,6 +432,7 @@ function render() {
   if (state.tab === 'dashboard') renderDashboard();
   else if (state.tab === 'processes') renderProcessesTab();
   else if (state.tab === 'orders') renderOrdersTab();
+  else if (state.tab === 'invoices') renderInvoicesTab();
   else if (state.tab === 'investments') renderInvestmentsTab();
   else if (state.tab === 'settings') renderSettingsTab();
 }
@@ -534,21 +545,33 @@ function renderDashboard() {
     `
       : '';
 
+  // Finanzas reales basadas en FACTURAS emitidas y ABONOS recibidos
+  const totalFacturadoUsd = round2(
+    (state.invoices || []).reduce((acc, inv) => acc + (Number(inv.amount_usd) || 0), 0)
+  );
+  const totalAbonosUsd = round2(
+    (state.abonos || []).reduce((acc, ab) => acc + (Number(ab.amount_usd) || 0), 0) +
+      stats.totalPaidUsd
+  );
+  const totalPorCobrarRealUsd = round2(Math.max(0, totalFacturadoUsd - totalAbonosUsd));
+  const gananciaEstimadaRealUsd = round2(totalFacturadoUsd - stats.totalInvestedUsd);
+  const flujoRealUsd = round2(totalAbonosUsd - stats.totalInvestedUsd);
+
   mainView.innerHTML = `
     ${cloudBanner}
     ${upcomingProcessesHtml}
 
     <div class="kpi-grid">
-      <div class="kpi-card amber">
-        <span class="kpi-label">Me deben (Por cobrar)</span>
-        <span class="kpi-value">${formatUSD(stats.totalPendingUsd)}</span>
-        <span class="kpi-sub">${formatVES(stats.totalPendingUsd * state.exchangeRate)}</span>
+      <div class="kpi-card amber" id="kpi-go-invoices" style="cursor:pointer;">
+        <span class="kpi-label">Me deben (Facturado)</span>
+        <span class="kpi-value">${formatUSD(totalPorCobrarRealUsd)}</span>
+        <span class="kpi-sub">Facturado: ${formatUSD(totalFacturadoUsd)}</span>
       </div>
 
-      <div class="kpi-card emerald">
-        <span class="kpi-label">Me han pagado</span>
-        <span class="kpi-value">${formatUSD(stats.totalPaidUsd)}</span>
-        <span class="kpi-sub">${formatVES(stats.totalPaidUsd * state.exchangeRate)}</span>
+      <div class="kpi-card emerald" id="kpi-go-abonos" style="cursor:pointer;">
+        <span class="kpi-label">Me han pagado (Abonos)</span>
+        <span class="kpi-value">${formatUSD(totalAbonosUsd)}</span>
+        <span class="kpi-sub">${formatVES(totalAbonosUsd * state.exchangeRate)}</span>
       </div>
 
       <div class="kpi-card rose">
@@ -558,20 +581,20 @@ function renderDashboard() {
       </div>
 
       <div class="kpi-card indigo">
-        <span class="kpi-label">Ganancia estimada</span>
-        <span class="kpi-value">${formatUSD(stats.estimatedProfitUsd)}</span>
-        <span class="kpi-sub">Flujo en mano: ${formatUSD(stats.netCashFlowUsd)}</span>
+        <span class="kpi-label">Ganancia s/ Facturado</span>
+        <span class="kpi-value">${formatUSD(gananciaEstimadaRealUsd)}</span>
+        <span class="kpi-sub">Flujo en mano: ${formatUSD(flujoRealUsd)}</span>
       </div>
     </div>
 
     <div class="quick-actions">
-      <button class="btn btn-primary" id="quick-new-order">+ Nuevo pedido</button>
-      <button class="btn btn-secondary" id="quick-new-investment">+ Nueva compra</button>
+      <button class="btn btn-primary" id="quick-new-invoice">+ Nueva factura</button>
+      <button class="btn btn-emerald" id="quick-new-abono">+ Registrar abono</button>
     </div>
 
     <section>
       <div class="section-header">
-        <h3 class="section-title">Pendientes y por cobrar (${stats.pendingOrdersCount})</h3>
+        <h3 class="section-title">Pedidos en ejecución (${pendingOrders.length})</h3>
         <button class="link-btn" id="see-all-orders-btn">Ver todos →</button>
       </div>
       <div class="list-stack">
@@ -590,9 +613,17 @@ function renderDashboard() {
   `;
 
   document.getElementById('go-cloud-btn')?.addEventListener('click', () => switchTab('settings'));
-  document.getElementById('quick-new-order')?.addEventListener('click', () => openOrderFormModal());
+  document.getElementById('kpi-go-invoices')?.addEventListener('click', () => {
+    state.invoiceSubTab = 'facturas';
+    switchTab('invoices');
+  });
+  document.getElementById('kpi-go-abonos')?.addEventListener('click', () => {
+    state.invoiceSubTab = 'abonos';
+    switchTab('invoices');
+  });
+  document.getElementById('quick-new-invoice')?.addEventListener('click', () => openInvoiceFormModal());
+  document.getElementById('quick-new-abono')?.addEventListener('click', () => openAbonoFormModal());
   document.getElementById('empty-new-order-btn')?.addEventListener('click', () => openOrderFormModal());
-  document.getElementById('quick-new-investment')?.addEventListener('click', () => openInvestmentFormModal());
   document.getElementById('see-all-orders-btn')?.addEventListener('click', () => switchTab('orders'));
   document.getElementById('see-all-processes-btn')?.addEventListener('click', () => switchTab('processes'));
   document.querySelectorAll('[data-dash-proc-id]').forEach((row) => {
@@ -1412,6 +1443,571 @@ function attachOrderCardListeners() {
 // =========================================================
 // TAB 3: COMPRAS / INVERSIONES
 // =========================================================
+// =========================================================
+// TAB: FACTURAS (PEDIDOS FACTURADOS) Y ABONOS (CONTROL DE COMPROMISO)
+// =========================================================
+function exportControlCompromisoCSV() {
+  const invoices = state.invoices || [];
+  const abonos = state.abonos || [];
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+
+  const lines = [];
+  lines.push('PEDIDOS FACTURADOS');
+  lines.push(
+    [
+      'N PROCESO',
+      'PEDIDO',
+      'FINALIDAD',
+      'SUBTOTAL BS',
+      'TASA BCV',
+      'FECHA TASA',
+      'MONTO $',
+      'FECHA FACTURA',
+      'N FACTURA',
+      'ENTREGA'
+    ].join(',')
+  );
+
+  let totalFactUsd = 0;
+  for (const inv of invoices) {
+    totalFactUsd += Number(inv.amount_usd) || 0;
+    lines.push(
+      [
+        esc(inv.process_number),
+        esc(inv.sap_order_number),
+        esc(inv.finality),
+        esc(formatBsNumber(inv.subtotal_bs)),
+        esc(inv.bcv_rate),
+        esc(formatDDMMYYYY(inv.bcv_date)),
+        esc(Number(inv.amount_usd || 0).toFixed(2)),
+        esc(formatDDMMYYYY(inv.invoice_date)),
+        esc(inv.invoice_number),
+        esc(inv.delivery_type === 'parcial' ? 'Parcial' : 'Total')
+      ].join(',')
+    );
+  }
+  lines.push(`TOTAL FACTURADO $,,,,,,${totalFactUsd.toFixed(2)}`);
+  lines.push('');
+  lines.push('ABONOS');
+  lines.push(['FECHA', 'MONTO BS', 'TASA BCV', 'FECHA TASA', 'MONTO $', 'METODO', 'REFERENCIA'].join(','));
+
+  let totalAbUsd = 0;
+  for (const ab of abonos) {
+    totalAbUsd += Number(ab.amount_usd) || 0;
+    lines.push(
+      [
+        esc(formatDDMMYYYY(ab.payment_date)),
+        esc(formatBsNumber(ab.amount_bs)),
+        esc(ab.bcv_rate),
+        esc(formatDDMMYYYY(ab.bcv_date)),
+        esc(Number(ab.amount_usd || 0).toFixed(2)),
+        esc(ab.method),
+        esc(ab.reference)
+      ].join(',')
+    );
+  }
+  lines.push(`TOTAL ABONOS $,,,,${totalAbUsd.toFixed(2)}`);
+  lines.push(`SALDO POR COBRAR $,,,,${Math.max(0, totalFactUsd - totalAbUsd).toFixed(2)}`);
+
+  const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `R5-Control-Compromiso-${todayISO()}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function renderInvoicesTab() {
+  const invoices = state.invoices || [];
+  const abonos = state.abonos || [];
+
+  const totalFacturadoUsd = round2(invoices.reduce((s, i) => s + (Number(i.amount_usd) || 0), 0));
+  const totalAbonosUsd = round2(abonos.reduce((s, a) => s + (Number(a.amount_usd) || 0), 0));
+  const saldoPendienteUsd = round2(Math.max(0, totalFacturadoUsd - totalAbonosUsd));
+
+  const q = state.invoiceSearch.trim().toLowerCase();
+
+  const filteredInvoices = invoices.filter((inv) => {
+    if (!q) return true;
+    const hay = `${inv.process_number} ${inv.sap_order_number} ${inv.finality} ${inv.invoice_number} ${inv.client_name}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  const filteredAbonos = abonos.filter((ab) => {
+    if (!q) return true;
+    const hay = `${ab.payment_date} ${ab.method} ${ab.reference} ${ab.client_name} ${ab.notes}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  const facturasListHtml = filteredInvoices.length
+    ? filteredInvoices
+        .map(
+          (inv) => `
+          <div class="order-card" data-invoice-id="${inv.id}">
+            <div class="order-card-top">
+              <div style="min-width:0;">
+                <div class="order-client">
+                  Fact. #${escapeHTML(inv.invoice_number || 'S/N')}
+                  ${inv.process_number ? ` · ${escapeHTML(inv.process_number)}` : ''}
+                </div>
+                <div class="order-desc">${escapeHTML(inv.finality)}</div>
+              </div>
+              <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px; flex-shrink:0;">
+                <strong class="money-total" style="font-size:15px;">${formatUSD(inv.amount_usd)}</strong>
+                <span class="badge ${inv.delivery_type === 'parcial' ? 'amber' : 'emerald'}">
+                  ${inv.delivery_type === 'parcial' ? 'Entrega parcial' : 'Entrega total'}
+                </span>
+              </div>
+            </div>
+            <div class="order-meta">
+              ${inv.sap_order_number ? `<span>Pedido: <strong>${escapeHTML(inv.sap_order_number)}</strong></span>` : ''}
+              <span>Subtotal: Bs. ${formatBsNumber(inv.subtotal_bs)}</span>
+              <span>BCV: ${formatBsNumber(inv.bcv_rate)} ${inv.bcv_date ? `(${formatDDMMYYYY(inv.bcv_date)})` : ''}</span>
+              ${inv.invoice_date ? `<span>📅 ${formatDDMMYYYY(inv.invoice_date)}</span>` : ''}
+            </div>
+          </div>
+        `
+        )
+        .join('')
+    : `
+      <div class="empty-state">
+        <div class="empty-state-icon">🧾</div>
+        <h3>Sin facturas registradas</h3>
+        <p>Agrega tus Pedidos Facturados (con N.º proceso, N.º pedido, subtotal Bs, tasa BCV y N.º factura) para controlar lo que realmente te deben.</p>
+        <button class="btn btn-primary btn-sm" id="empty-new-invoice-btn">+ Nueva factura</button>
+      </div>
+    `;
+
+  const abonosListHtml = filteredAbonos.length
+    ? filteredAbonos
+        .map(
+          (ab) => `
+          <div class="order-card" data-abono-id="${ab.id}">
+            <div class="order-card-top">
+              <div style="min-width:0;">
+                <div class="order-client">💵 Abono · ${formatDDMMYYYY(ab.payment_date)}</div>
+                <div class="order-desc">Bs. ${formatBsNumber(ab.amount_bs)}</div>
+              </div>
+              <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px; flex-shrink:0;">
+                <strong class="money-paid" style="font-size:16px;">+${formatUSD(ab.amount_usd)}</strong>
+                <span class="badge emerald">${escapeHTML(ab.method || 'Transferencia Bs')}</span>
+              </div>
+            </div>
+            <div class="order-meta">
+              <span>Tasa BCV: <strong>${formatBsNumber(ab.bcv_rate)}</strong></span>
+              ${ab.bcv_date ? `<span>Fecha tasa: ${formatDDMMYYYY(ab.bcv_date)}</span>` : ''}
+              ${ab.reference ? `<span>Ref: ${escapeHTML(ab.reference)}</span>` : ''}
+            </div>
+          </div>
+        `
+        )
+        .join('')
+    : `
+      <div class="empty-state">
+        <div class="empty-state-icon">💵</div>
+        <h3>Sin abonos registrados</h3>
+        <p>Registra los pagos/abonos que te vaya depositando Venalum (en Bs y con la tasa BCV del día) para descontarlos automáticamente de tu saldo por cobrar.</p>
+        <button class="btn btn-emerald btn-sm" id="empty-new-abono-btn">+ Registrar abono</button>
+      </div>
+    `;
+
+  mainView.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+      <h2 style="margin:0; font-size:20px;">Facturas y Abonos</h2>
+      <div style="display:flex; gap:6px;">
+        <button class="btn btn-secondary btn-sm" id="export-compromiso-btn" title="Descargar Excel/CSV para enviar">⬇️ Excel</button>
+        ${
+          state.invoiceSubTab === 'facturas'
+            ? `<button class="btn btn-primary btn-sm" id="new-invoice-btn">+ Factura</button>`
+            : `<button class="btn btn-emerald btn-sm" id="new-abono-btn">+ Abono</button>`
+        }
+      </div>
+    </div>
+
+    <div class="balance-hero">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <span style="font-size:12px; font-weight:700; color:#f59e0b; letter-spacing:0.4px; text-transform:uppercase;">Control de Compromiso (USD)</span>
+        <span style="font-size:11.5px; color:#94a3b8;">${invoices.length} fact. · ${abonos.length} abonos</span>
+      </div>
+      <div class="balance-hero-grid">
+        <div class="balance-metric">
+          <small>Facturado</small>
+          <strong>${formatUSD(totalFacturadoUsd)}</strong>
+        </div>
+        <div class="balance-metric">
+          <small>Abonos</small>
+          <strong style="color:#34d399;">${formatUSD(totalAbonosUsd)}</strong>
+        </div>
+        <div class="balance-metric">
+          <small>Me deben</small>
+          <strong style="color:#fbbf24;">${formatUSD(saldoPendienteUsd)}</strong>
+        </div>
+      </div>
+    </div>
+
+    <div class="ios-segmented">
+      <button class="ios-seg-btn ${state.invoiceSubTab === 'facturas' ? 'active' : ''}" data-inv-sub="facturas">
+        🧾 Pedidos Facturados (${invoices.length})
+      </button>
+      <button class="ios-seg-btn ${state.invoiceSubTab === 'abonos' ? 'active' : ''}" data-inv-sub="abonos">
+        💵 Abonos (${abonos.length})
+      </button>
+    </div>
+
+    <div class="search-box">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+      </svg>
+      <input type="search" id="invoice-search-input" placeholder="${
+        state.invoiceSubTab === 'facturas'
+          ? 'Buscar N.º factura, proceso, pedido o finalidad...'
+          : 'Buscar fecha, referencia o método...'
+      }" value="${escapeHTML(state.invoiceSearch)}" />
+    </div>
+
+    <div class="list-stack">
+      ${state.invoiceSubTab === 'facturas' ? facturasListHtml : abonosListHtml}
+    </div>
+  `;
+
+  document.getElementById('export-compromiso-btn')?.addEventListener('click', () => {
+    exportControlCompromisoCSV();
+    showToast('Control de Compromiso descargado (.csv para Excel)');
+  });
+
+  document.getElementById('new-invoice-btn')?.addEventListener('click', () => openInvoiceFormModal());
+  document.getElementById('empty-new-invoice-btn')?.addEventListener('click', () => openInvoiceFormModal());
+  document.getElementById('new-abono-btn')?.addEventListener('click', () => openAbonoFormModal());
+  document.getElementById('empty-new-abono-btn')?.addEventListener('click', () => openAbonoFormModal());
+
+  document.querySelectorAll('[data-inv-sub]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.invoiceSubTab = btn.dataset.invSub;
+      renderInvoicesTab();
+    });
+  });
+
+  document.getElementById('invoice-search-input')?.addEventListener('input', (e) => {
+    state.invoiceSearch = e.target.value;
+    renderInvoicesTab();
+    const el = document.getElementById('invoice-search-input');
+    if (el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+  });
+
+  document.querySelectorAll('[data-invoice-id]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const inv = invoices.find((i) => i.id === card.dataset.invoiceId);
+      if (inv) openInvoiceFormModal(inv);
+    });
+  });
+
+  document.querySelectorAll('[data-abono-id]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const ab = abonos.find((a) => a.id === card.dataset.abonoId);
+      if (ab) openAbonoFormModal(ab);
+    });
+  });
+}
+
+function openInvoiceFormModal(existingInv = null, prefillOrder = null) {
+  const isEdit = Boolean(existingInv?.id);
+  const src = existingInv || {};
+  const defaultRate = Number(src.bcv_rate) || Number(prefillOrder?.exchange_rate) || state.exchangeRate;
+
+  // Extraer N.º proceso si viene de un pedido ("CDV1526061 — ADQUISICIÓN...")
+  let prefillProc = src.process_number || '';
+  let prefillFinality = src.finality || '';
+  if (!isEdit && prefillOrder) {
+    const desc = String(prefillOrder.description || '');
+    const m = desc.match(/^([A-Z]{2,4}[A-Z0-9\-]+)\s*[—\-]\s*(.+)$/);
+    if (m) {
+      prefillProc = m[1].trim();
+      prefillFinality = m[2].trim();
+    } else {
+      prefillFinality = desc;
+    }
+  }
+
+  openModal(
+    isEdit ? `Editar Factura #${src.invoice_number || ''}` : 'Nueva Factura (Pedido Facturado)',
+    `
+    <form class="form-stack" id="invoice-form">
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">N.º Factura *</label>
+          <input type="text" class="input" id="invf-number" required placeholder="Ej: 000020" value="${escapeHTML(src.invoice_number || '')}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Fecha Factura *</label>
+          <input type="date" class="input" id="invf-date" required value="${src.invoice_date ? String(src.invoice_date).split('T')[0] : todayISO()}" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">N.º Proceso</label>
+          <input type="text" class="input" id="invf-process" placeholder="Ej: CDV1525076" value="${escapeHTML(prefillProc)}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">N.º Pedido (SAP)</label>
+          <input type="text" class="input" id="invf-sap" placeholder="Ej: 4600019073" value="${escapeHTML(src.sap_order_number || prefillOrder?.invoice_number || '')}" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Finalidad / Descripción *</label>
+        <input type="text" class="input" id="invf-finality" required placeholder="Ej: ADQUISICIÓN DE MATERIALES DE LIMPIEZA" value="${escapeHTML(prefillFinality)}" />
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Subtotal (Bs.) *</label>
+          <input type="text" inputmode="decimal" autocomplete="off" class="input" id="invf-subtotal" required placeholder="Ej: 3.748.466,40" value="${Number(src.subtotal_bs) > 0 ? formatBsNumber(src.subtotal_bs) : ''}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Tasa BCV *</label>
+          <input type="text" inputmode="decimal" autocomplete="off" class="input" id="invf-rate" required value="${defaultRate > 0 ? formatBsNumber(defaultRate) : ''}" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Fecha Tasa BCV</label>
+          <input type="date" class="input" id="invf-bcv-date" value="${src.bcv_date ? String(src.bcv_date).split('T')[0] : todayISO()}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Tipo de Entrega</label>
+          <select class="select" id="invf-delivery">
+            <option value="total" ${(src.delivery_type || 'total') === 'total' ? 'selected' : ''}>Entrega Total (100%)</option>
+            <option value="parcial" ${src.delivery_type === 'parcial' ? 'selected' : ''}>Entrega Parcial</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="calc-preview-box" id="invf-usd-preview"></div>
+
+      <div class="form-group">
+        <label class="form-label">Cliente / Ente</label>
+        <input type="text" class="input" id="invf-client" value="${escapeHTML(src.client_name || prefillOrder?.client_name || 'C.V.G VENALUM, C.A.')}" />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Notas</label>
+        <textarea class="textarea" id="invf-notes" placeholder="Observaciones, qué falta por entregar si es parcial...">${escapeHTML(src.notes || '')}</textarea>
+      </div>
+
+      <div style="display:flex; gap:8px;">
+        <button type="submit" class="btn btn-primary btn-full">${isEdit ? 'Guardar cambios' : 'Registrar factura'}</button>
+        ${isEdit ? `<button type="button" class="btn btn-danger" id="invf-delete-btn">🗑️</button>` : ''}
+      </div>
+    </form>
+  `
+  );
+
+  const subEl = document.getElementById('invf-subtotal');
+  const rateEl = document.getElementById('invf-rate');
+  const previewEl = document.getElementById('invf-usd-preview');
+
+  function updateUsdPreview() {
+    const sub = parseVEInput(subEl.value);
+    const rate = parseVEInput(rateEl.value);
+    const usd = rate > 0 ? round2(sub / rate) : 0;
+    previewEl.innerHTML = `
+      <div class="calc-row">
+        <strong>Monto en Dólares (SUBTOTAL ÷ BCV)</strong>
+        <strong class="text-emerald" style="font-size:17px;">${formatUSD(usd)}</strong>
+      </div>
+    `;
+  }
+
+  attachVEMoneyMask(subEl, updateUsdPreview);
+  attachVEMoneyMask(rateEl, updateUsdPreview);
+  updateUsdPreview();
+
+  document.getElementById('invf-delete-btn')?.addEventListener('click', async () => {
+    if (!confirm(`¿Eliminar la factura #${existingInv.invoice_number || ''}?`)) return;
+    try {
+      await deleteInvoice(existingInv.id);
+      closeModal();
+      await refreshData();
+      showToast('Factura eliminada');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById('invoice-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const sub = parseVEInput(subEl.value);
+    const rate = parseVEInput(rateEl.value);
+    if (sub <= 0 || rate <= 0) {
+      showToast('Ingresa un Subtotal y Tasa BCV mayores a 0', true);
+      return;
+    }
+    const usd = round2(sub / rate);
+    try {
+      await saveInvoice({
+        id: existingInv?.id,
+        order_id: existingInv?.order_id || prefillOrder?.id || null,
+        invoice_number: document.getElementById('invf-number').value,
+        invoice_date: document.getElementById('invf-date').value,
+        process_number: document.getElementById('invf-process').value,
+        sap_order_number: document.getElementById('invf-sap').value,
+        finality: document.getElementById('invf-finality').value,
+        subtotal_bs: sub,
+        bcv_rate: rate,
+        bcv_date: document.getElementById('invf-bcv-date').value || null,
+        amount_usd: usd,
+        delivery_type: document.getElementById('invf-delivery').value,
+        client_name: document.getElementById('invf-client').value,
+        notes: document.getElementById('invf-notes').value
+      });
+      closeModal();
+      state.invoiceSubTab = 'facturas';
+      await refreshData();
+      showToast(isEdit ? 'Factura actualizada' : 'Factura registrada');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
+function openAbonoFormModal(existingAbono = null) {
+  const isEdit = Boolean(existingAbono?.id);
+  const src = existingAbono || {};
+  const defaultRate = Number(src.bcv_rate) || state.exchangeRate;
+
+  openModal(
+    isEdit ? 'Editar Abono' : 'Registrar Abono Recibido',
+    `
+    <form class="form-stack" id="abono-form">
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Fecha del Abono *</label>
+          <input type="date" class="input" id="abf-date" required value="${src.payment_date ? String(src.payment_date).split('T')[0] : todayISO()}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Fecha Tasa BCV</label>
+          <input type="date" class="input" id="abf-bcv-date" value="${src.bcv_date ? String(src.bcv_date).split('T')[0] : todayISO()}" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Monto Recibido (Bs.) *</label>
+          <input type="text" inputmode="decimal" autocomplete="off" class="input" id="abf-bs" required placeholder="Ej: 1.500.673,42" value="${Number(src.amount_bs) > 0 ? formatBsNumber(src.amount_bs) : ''}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Tasa BCV *</label>
+          <input type="text" inputmode="decimal" autocomplete="off" class="input" id="abf-rate" required value="${defaultRate > 0 ? formatBsNumber(defaultRate) : ''}" />
+        </div>
+      </div>
+
+      <div class="calc-preview-box" id="abf-usd-preview"></div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Método / Banco</label>
+          <select class="select" id="abf-method">
+            ${PAYMENT_METHODS.map(
+              (m) => `<option value="${escapeHTML(m)}" ${(src.method || 'Transferencia Bs') === m ? 'selected' : ''}>${escapeHTML(m)}</option>`
+            ).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Referencia</label>
+          <input type="text" class="input" id="abf-ref" placeholder="N.º transferencia / banco" value="${escapeHTML(src.reference || '')}" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Cliente / Ente</label>
+        <input type="text" class="input" id="abf-client" value="${escapeHTML(src.client_name || 'C.V.G VENALUM, C.A.')}" />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Notas</label>
+        <textarea class="textarea" id="abf-notes" placeholder="Observaciones del abono...">${escapeHTML(src.notes || '')}</textarea>
+      </div>
+
+      <div style="display:flex; gap:8px;">
+        <button type="submit" class="btn btn-emerald btn-full">${isEdit ? 'Guardar cambios' : 'Registrar abono'}</button>
+        ${isEdit ? `<button type="button" class="btn btn-danger" id="abf-delete-btn">🗑️</button>` : ''}
+      </div>
+    </form>
+  `
+  );
+
+  const bsEl = document.getElementById('abf-bs');
+  const rateEl = document.getElementById('abf-rate');
+  const previewEl = document.getElementById('abf-usd-preview');
+
+  function updateAbonoPreview() {
+    const bs = parseVEInput(bsEl.value);
+    const rate = parseVEInput(rateEl.value);
+    const usd = rate > 0 ? round2(bs / rate) : 0;
+    previewEl.innerHTML = `
+      <div class="calc-row">
+        <strong>Equivalente en Dólares (Bs ÷ BCV)</strong>
+        <strong class="text-emerald" style="font-size:17px;">${formatUSD(usd)}</strong>
+      </div>
+    `;
+  }
+
+  attachVEMoneyMask(bsEl, updateAbonoPreview);
+  attachVEMoneyMask(rateEl, updateAbonoPreview);
+  updateAbonoPreview();
+
+  document.getElementById('abf-delete-btn')?.addEventListener('click', async () => {
+    if (!confirm('¿Eliminar este abono?')) return;
+    try {
+      await deleteAbono(existingAbono.id);
+      closeModal();
+      await refreshData();
+      showToast('Abono eliminado');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById('abono-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const bs = parseVEInput(bsEl.value);
+    const rate = parseVEInput(rateEl.value);
+    if (bs <= 0 || rate <= 0) {
+      showToast('Ingresa un Monto en Bs y Tasa BCV mayores a 0', true);
+      return;
+    }
+    const usd = round2(bs / rate);
+    try {
+      await saveAbono({
+        id: existingAbono?.id,
+        payment_date: document.getElementById('abf-date').value,
+        bcv_date: document.getElementById('abf-bcv-date').value || null,
+        amount_bs: bs,
+        bcv_rate: rate,
+        amount_usd: usd,
+        method: document.getElementById('abf-method').value,
+        reference: document.getElementById('abf-ref').value,
+        client_name: document.getElementById('abf-client').value,
+        notes: document.getElementById('abf-notes').value
+      });
+      closeModal();
+      state.invoiceSubTab = 'abonos';
+      await refreshData();
+      showToast(isEdit ? 'Abono actualizado' : 'Abono registrado');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
 function renderInvestmentsTab() {
   const query = state.investmentSearch.trim().toLowerCase();
   const totalInvestedUsd = round2(state.investments.reduce((s, i) => s + (Number(i.amount_usd) || 0), 0));
@@ -2054,6 +2650,8 @@ function openOrderDetailModal(orderId) {
 
       <div class="divider"></div>
 
+      <button class="btn btn-primary btn-full" id="detail-bill-order">🧾 Facturar este pedido (Total o Parcial)</button>
+
       <div class="form-row">
         <button class="btn btn-secondary btn-sm" id="detail-edit-order">✏️ Editar pedido</button>
         <button class="btn btn-danger btn-sm" id="detail-delete-order">🗑 Eliminar</button>
@@ -2078,6 +2676,10 @@ function openOrderDetailModal(orderId) {
 
   document.getElementById('detail-add-investment')?.addEventListener('click', () => {
     openInvestmentFormModal(null, order.id);
+  });
+
+  document.getElementById('detail-bill-order')?.addEventListener('click', () => {
+    openInvoiceFormModal(null, order);
   });
 
   document.getElementById('detail-edit-order')?.addEventListener('click', () => {

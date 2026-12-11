@@ -83,7 +83,9 @@ function readLocalData() {
         orders: Array.isArray(parsed.orders) ? parsed.orders : [],
         payments: Array.isArray(parsed.payments) ? parsed.payments : [],
         investments: Array.isArray(parsed.investments) ? parsed.investments : [],
-        processes: Array.isArray(parsed.processes) ? parsed.processes : []
+        processes: Array.isArray(parsed.processes) ? parsed.processes : [],
+        invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+        abonos: Array.isArray(parsed.abonos) ? parsed.abonos : []
       };
     }
   } catch {
@@ -94,7 +96,9 @@ function readLocalData() {
     orders: [],
     payments: [],
     investments: [],
-    processes: []
+    processes: [],
+    invoices: [],
+    abonos: []
   };
 }
 
@@ -262,30 +266,169 @@ export async function testAndConnectSupabase(url, anonKey) {
 
 export async function loadAllData() {
   if (currentMode === 'cloud' && supabaseClient) {
-    const [settingsRes, ordersRes, paymentsRes, investmentsRes, processesRes] = await Promise.all([
-      supabaseClient.from('app_settings').select('*').eq('id', 'default').maybeSingle(),
-      supabaseClient.from('orders').select('*').order('order_date', { ascending: false }).order('created_at', { ascending: false }),
-      supabaseClient.from('payments').select('*').order('payment_date', { ascending: false }).order('created_at', { ascending: false }),
-      supabaseClient.from('investments').select('*').order('purchase_date', { ascending: false }).order('created_at', { ascending: false }),
-      supabaseClient.from('processes').select('*').order('deadline_date', { ascending: true }).order('created_at', { ascending: false })
-    ]);
+    const [settingsRes, ordersRes, paymentsRes, investmentsRes, processesRes, invoicesRes, abonosRes] =
+      await Promise.all([
+        supabaseClient.from('app_settings').select('*').eq('id', 'default').maybeSingle(),
+        supabaseClient.from('orders').select('*').order('order_date', { ascending: false }).order('created_at', { ascending: false }),
+        supabaseClient.from('payments').select('*').order('payment_date', { ascending: false }).order('created_at', { ascending: false }),
+        supabaseClient.from('investments').select('*').order('purchase_date', { ascending: false }).order('created_at', { ascending: false }),
+        supabaseClient.from('processes').select('*').order('deadline_date', { ascending: true }).order('created_at', { ascending: false }),
+        supabaseClient.from('invoices').select('*').order('invoice_date', { ascending: false }).order('created_at', { ascending: false }),
+        supabaseClient.from('abonos').select('*').order('payment_date', { ascending: false }).order('created_at', { ascending: false })
+      ]);
 
     if (ordersRes.error) throw new Error(ordersRes.error.message);
     if (paymentsRes.error) throw new Error(paymentsRes.error.message);
     if (investmentsRes.error) throw new Error(investmentsRes.error.message);
-    // Si la tabla processes aún no se creó en Supabase, devolvemos [] sin romper la app
     const processes = processesRes.error ? [] : processesRes.data || [];
+    const invoices = invoicesRes.error ? [] : invoicesRes.data || [];
+    const abonos = abonosRes.error ? [] : abonosRes.data || [];
 
     return {
       exchangeRate: Number(settingsRes.data?.exchange_rate) || DEFAULT_EXCHANGE_RATE,
       orders: ordersRes.data || [],
       payments: paymentsRes.data || [],
       investments: investmentsRes.data || [],
-      processes
+      processes,
+      invoices,
+      abonos
     };
   }
 
   return readLocalData();
+}
+
+export async function saveInvoice(invPayload) {
+  const now = new Date().toISOString();
+  const isEdit = Boolean(invPayload.id);
+  const record = {
+    id: invPayload.id || generateId(),
+    order_id: invPayload.order_id || null,
+    process_number: (invPayload.process_number || '').trim(),
+    sap_order_number: (invPayload.sap_order_number || '').trim(),
+    finality: (invPayload.finality || '').trim(),
+    client_name: (invPayload.client_name || 'C.V.G VENALUM, C.A.').trim(),
+    subtotal_bs: Number(invPayload.subtotal_bs) || 0,
+    bcv_rate: Number(invPayload.bcv_rate) || 1,
+    bcv_date: invPayload.bcv_date || null,
+    amount_usd: Number(invPayload.amount_usd) || 0,
+    invoice_date: invPayload.invoice_date,
+    invoice_number: (invPayload.invoice_number || '').trim(),
+    delivery_type: invPayload.delivery_type || 'total',
+    status: invPayload.status || 'por_cobrar',
+    notes: (invPayload.notes || '').trim(),
+    updated_at: now
+  };
+
+  if (currentMode === 'cloud' && supabaseClient) {
+    if (isEdit) {
+      const { data, error } = await supabaseClient
+        .from('invoices')
+        .update(record)
+        .eq('id', record.id)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      return data;
+    } else {
+      record.created_at = now;
+      const { data, error } = await supabaseClient
+        .from('invoices')
+        .insert(record)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      return data;
+    }
+  }
+
+  const local = readLocalData();
+  if (!Array.isArray(local.invoices)) local.invoices = [];
+  if (isEdit) {
+    const idx = local.invoices.findIndex((i) => i.id === record.id);
+    if (idx >= 0) local.invoices[idx] = { ...local.invoices[idx], ...record };
+    else local.invoices.unshift({ ...record, created_at: now });
+  } else {
+    local.invoices.unshift({ ...record, created_at: now });
+  }
+  writeLocalData(local);
+  return record;
+}
+
+export async function deleteInvoice(invoiceId) {
+  if (currentMode === 'cloud' && supabaseClient) {
+    const { error } = await supabaseClient.from('invoices').delete().eq('id', invoiceId);
+    if (error) throw new Error(error.message);
+    return;
+  }
+
+  const local = readLocalData();
+  local.invoices = (local.invoices || []).filter((i) => i.id !== invoiceId);
+  writeLocalData(local);
+}
+
+export async function saveAbono(abonoPayload) {
+  const now = new Date().toISOString();
+  const isEdit = Boolean(abonoPayload.id);
+  const record = {
+    id: abonoPayload.id || generateId(),
+    invoice_id: abonoPayload.invoice_id || null,
+    client_name: (abonoPayload.client_name || 'C.V.G VENALUM, C.A.').trim(),
+    payment_date: abonoPayload.payment_date,
+    amount_bs: Number(abonoPayload.amount_bs) || 0,
+    bcv_rate: Number(abonoPayload.bcv_rate) || 1,
+    bcv_date: abonoPayload.bcv_date || null,
+    amount_usd: Number(abonoPayload.amount_usd) || 0,
+    method: abonoPayload.method || 'Transferencia Bs',
+    reference: (abonoPayload.reference || '').trim(),
+    notes: (abonoPayload.notes || '').trim()
+  };
+
+  if (currentMode === 'cloud' && supabaseClient) {
+    if (isEdit) {
+      const { data, error } = await supabaseClient
+        .from('abonos')
+        .update(record)
+        .eq('id', record.id)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      return data;
+    } else {
+      record.created_at = now;
+      const { data, error } = await supabaseClient
+        .from('abonos')
+        .insert(record)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      return data;
+    }
+  }
+
+  const local = readLocalData();
+  if (!Array.isArray(local.abonos)) local.abonos = [];
+  if (isEdit) {
+    const idx = local.abonos.findIndex((a) => a.id === record.id);
+    if (idx >= 0) local.abonos[idx] = { ...local.abonos[idx], ...record };
+    else local.abonos.unshift({ ...record, created_at: now });
+  } else {
+    local.abonos.unshift({ ...record, created_at: now });
+  }
+  writeLocalData(local);
+  return record;
+}
+
+export async function deleteAbono(abonoId) {
+  if (currentMode === 'cloud' && supabaseClient) {
+    const { error } = await supabaseClient.from('abonos').delete().eq('id', abonoId);
+    if (error) throw new Error(error.message);
+    return;
+  }
+
+  const local = readLocalData();
+  local.abonos = (local.abonos || []).filter((a) => a.id !== abonoId);
+  writeLocalData(local);
 }
 
 export async function saveProcess(procPayload) {
